@@ -1,6 +1,6 @@
 {
   "name": "iptv-lecteur",
-  "version": "3.18",
+  "version": "3.19",
   "private": true,
   "description": "Lecteur IPTV : playlists M3U et comptes Xtream Codes, direct / films / séries, favoris (PWA + APK)",
   "scripts": {
@@ -18,5 +18,10 @@
   },
   "devDependencies": {
     "jsdom": "^24.1.0"
+  },
+  "overrides": {
+    "tar": "^8.0.2",
+    "cross-spawn": "^7.1.1",
+    "minimatch": "^11.0.10"
   }
 }
