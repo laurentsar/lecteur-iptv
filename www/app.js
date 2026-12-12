@@ -2959,6 +2959,13 @@
         setTimeout(function () { ouvrirChaineParNom(qc.get('nom') || '', qc.get('q') || '', qc.get('id') || ''); }, 600);
         return true;
       }
+      if (lien && String(lien).indexOf('lecteuriptv://enregistrer') === 0) {
+        var qe = new URLSearchParams(String(lien).split('?')[1] || '');
+        setTimeout(function () {
+          enregistrerChaineParNom(qe.get('nom') || '', qe.get('id') || '', qe.get('debut'), qe.get('fin'), qe.get('titre') || '');
+        }, 600);
+        return true;
+      }
       if (!lien || String(lien).indexOf('lecteuriptv://play') !== 0) return false;
       var q = new URLSearchParams(String(lien).split('?')[1] || '');
       var u = q.get('url');
@@ -3161,6 +3168,43 @@
       var logo = sources.map(function (v) { return v.logo; }).filter(Boolean)[0] || null;
       Player.open(c.url, c.name, { live: true, epgKey: c.epgKey || null, logo: logo, versions: sources.length > 1 ? sources : null });
       if (titre) toast(c.name + ' — ' + titre);
+    }).catch(function (err) { toast('Chaîne introuvable : ' + (err && err.message || err)); });
+  }
+
+  // Enregistrement demandé de l'extérieur (Home Assistant, bouton ⏺ d'un match
+  // de l'agenda rugby) : lecteuriptv://enregistrer?nom=<chaîne>&id=<EPG>
+  // &debut=<ms epoch ou ISO>&fin=<idem>&titre=<affiche>. Même recherche de
+  // chaîne que ouvrirChaineParNom ; déjà commencé (ou début absent) :
+  // enregistrement immédiat jusqu'à la fin, sinon programmation (service
+  // natif, l'appli peut être fermée). Sans fin : 2 h 15 après le début.
+  function enregistrerChaineParNom(nom, ids, debut, fin, titre) {
+    nom = String(nom || '').trim();
+    if (!nom) return;
+    if (!Recorder.isAvailable()) { toast('Enregistrement disponible uniquement sur l’APK Android.'); return; }
+    if (!state.playlist) { toast('Aucune playlist active : impossible de trouver « ' + nom + ' ».'); return; }
+    var date = function (v) {
+      if (v == null || v === '') return NaN;
+      return /^\d+$/.test(String(v)) ? Number(v) : Date.parse(v);
+    };
+    var maintenant = Date.now();
+    var t0 = date(debut);
+    if (isNaN(t0)) t0 = maintenant;
+    var t1 = date(fin);
+    if (isNaN(t1) || t1 <= t0) t1 = t0 + 135 * 60 * 1000;
+    if (t1 <= maintenant) { toast('« ' + (titre || nom) + ' » est déjà terminé.'); return; }
+    directChannels().then(function (items) {
+      var sources = Catalogue.trouverChaine(items, nom, ids);
+      if (!sources.length) { toast('« ' + nom + ' » introuvable dans la playlist : rien d’enregistré.'); return; }
+      var c = sources[0];
+      var item = { url: c.url, name: titre ? titre + ' (' + c.name + ')' : c.name, key: c.key || '' };
+      var p = t0 <= maintenant + 60 * 1000
+        ? Recorder.startNow(item, t1 - maintenant).then(function () { toast('⏺ Enregistrement en cours — ' + item.name); })
+        : Recorder.schedule(item, t0, t1).then(function () {
+          var d = new Date(t0);
+          toast('🕒 Programmé le ' + d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' }) +
+            ' à ' + d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) + ' — ' + item.name);
+        });
+      return p.catch(function (err) { toast('Enregistrement impossible : ' + (err && err.message || err)); });
     }).catch(function (err) { toast('Chaîne introuvable : ' + (err && err.message || err)); });
   }
 

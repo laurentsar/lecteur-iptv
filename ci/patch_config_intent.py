@@ -30,6 +30,8 @@ INTENT_FILTER = """
                 <data android:scheme="lecteuriptv" android:host="play" />
                 <!-- chaîne demandée par son nom (badges TV de Flux RSS) -->
                 <data android:scheme="lecteuriptv" android:host="chaine" />
+                <!-- enregistrement demandé par Home Assistant (agenda rugby) -->
+                <data android:scheme="lecteuriptv" android:host="enregistrer" />
             </intent-filter>
 """
 
