@@ -49,6 +49,7 @@ public class NativePlayerActivity extends androidx.appcompat.app.AppCompatActivi
     static NativePlayerActivity current() { return null; }
     void setProgramInfo(String t) {}
     void setRevoirPossible(boolean b) {}
+    boolean montrerRappel(String t, String c, String u) { return false; }
     void recevoirProgrammes(java.util.Map<String, MiniGuide.Programme> p) {}
     void switchTo(java.util.List<Channel> l, int i, String n) {}
 }
@@ -133,7 +134,7 @@ def main():
         compilees.append(nom)
     # Fichiers Java du lecteur copiés tels quels (native/lecteur), sauf ceux
     # qui dépendent de Media3.
-    for nom in ("DirectDiffere", "MiniGuide"):
+    for nom in ("DirectDiffere", "MiniGuide", "Cadence"):
         java = open(os.path.join(RACINE, "native/lecteur", nom + ".java"), encoding="utf-8").read()
         open(os.path.join(dossier, nom + ".java"), "w").write(java)
         compilees.append(nom)

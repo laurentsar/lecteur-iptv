@@ -1933,6 +1933,16 @@
     nativeInfoTimer = setInterval(function () { pushNativeInfo(plugin); }, 60000);
   }
 
+  // Rappel « Me prévenir » par-dessus l'écran natif. Rend null s'il n'est pas
+  // ouvert (la page s'en charge), sinon une promesse : montré ou non.
+  var nativeOuvert = false;
+  function rappelNatif(r) {
+    var plugin = nativeOuvert && nativePlayerPlugin();
+    if (!plugin || !plugin.rappel) return null;
+    return plugin.rappel({ titre: r.titre, chaine: r.name, url: vivante(r.url) })
+      .then(function (x) { return !!(x && x.affiche); }, function () { return false; });
+  }
+
   function bindNativeZap(plugin) {
     if (nativeZapBound || !plugin.addListener) return;
     nativeZapBound = true;
@@ -1963,7 +1973,14 @@
       // L'écran natif se referme d'abord : il n'y en a jamais deux à la fois.
       if (App && App.revoir) setTimeout(function () { App.revoir(u, c && c.epgKey, (c && c.name) || originalTitle, c && c.logo); }, 500);
     });
+    // Rappel accepté, chaîne hors de la liste de zapping : l'écran natif se
+    // referme, la page ouvre la chaîne.
+    plugin.addListener('rappel', function () {
+      clearInterval(nativeInfoTimer);
+      if (global.AppZap && global.AppZap.ouvrirRappel) setTimeout(global.AppZap.ouvrirRappel, 500);
+    });
     plugin.addListener('closed', function () {
+      nativeOuvert = false;
       clearInterval(nativeInfoTimer);
     });
     // Numéro tapé dans le lecteur natif, absent de la liste qu'il a reçue :
@@ -2019,8 +2036,10 @@
       channels: zap.channels, index: zap.index,
       versions: zap.versions, favorites: zap.favorites,
       positionMs: reprise,
-      fondSonore: !!(global.Store && global.Store.getFondSonore && global.Store.getFondSonore())
+      fondSonore: !!(global.Store && global.Store.getFondSonore && global.Store.getFondSonore()),
+      frequenceAuto: !!(global.Store && global.Store.getFrequenceAuto && global.Store.getFrequenceAuto())
     }).then(function () {
+      nativeOuvert = true;
       close();
       startNativeInfoRefresh(nativePlayer);
     }).catch(function () {
@@ -2259,5 +2278,5 @@
   if (global.requestIdleCallback) global.requestIdleCallback(precharger, { timeout: 8000 });
   else setTimeout(precharger, 3000);
 
-  global.Player = { open: open, close: close, isOpen: isOpen, closeTopOverlay: closeTopOverlay };
+  global.Player = { open: open, close: close, isOpen: isOpen, closeTopOverlay: closeTopOverlay, rappelNatif: rappelNatif };
 })(window);

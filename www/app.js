@@ -96,7 +96,9 @@
     revoir: function (url, epgKey, name, logo) {
       var e = window.AppZap.epgNow(epgKey, name);
       if (e && e.now) revoirEmission({ url: url, name: name, epgKey: epgKey, logo: logo }, e.now);
-    }
+    },
+    // Rappel accepté depuis le lecteur natif, qui vient de se refermer.
+    ouvrirRappel: function () { if (dernierRappel) ouvrirChaineRappel(dernierRappel); }
   };
 
   // Menus du cinéma VR (vr.html les appelle par window.opener) :
@@ -461,6 +463,8 @@
     if (confirmModal && confirmModal.style.display !== 'none') { closeConfirmModal(false); return; }
     var pinModal = $id('pinModal');
     if (pinModal && pinModal.style.display !== 'none') { closePinModal(false); return; }
+    if ($id('rappelModal').style.display !== 'none') { fermerRappel(); return; }
+    if ($id('progModal').style.display !== 'none') { closeProgModal(); return; }
     var versionPicker = $id('versionPicker');
     if (versionPicker && versionPicker.style.display !== 'none') { hideVersionPicker(); return; }
     if (window.Player && Player.isOpen && Player.isOpen()) {
@@ -803,6 +807,7 @@
       if (isTabActive('accueil')) majAccueil();
       if (isTabActive('maliste')) majListe('listeFavoris', renderFavoris);
       preparerArchives();
+      suivreSeries();
     }).catch(function (err) {
       if (timedOut) return; // délai déjà traité
       clearTimeout(timeoutId);
@@ -1146,6 +1151,8 @@
     if (cb) cb(result);
   }
   $id('progModalCancel').addEventListener('click', closeProgModal);
+  $id('rappelNon').addEventListener('click', fermerRappel);
+  $id('rappelOui').addEventListener('click', function () { $id('rappelModal').style.display = 'none'; ouvrirChaineRappel(dernierRappel); });
   $id('confirmModalCancel').addEventListener('click', function () { closeConfirmModal(false); });
   $id('confirmModalOk').addEventListener('click', function () { closeConfirmModal(true); });
 
@@ -2178,7 +2185,93 @@
     return new Date(ms).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
   }
 
-  function closeProgModal() { $id('progModal').style.display = 'none'; }
+  var avantFiche = null;   // ligne d'où la fiche a été ouverte
+  function closeProgModal() {
+    $id('progModal').style.display = 'none';
+    var cible = avantFiche; avantFiche = null;
+    if (cible && cible.isConnected && cible.focus) cible.focus();
+  }
+
+  // ---------- rappels « Me prévenir » ----------
+  // Vérifiés tant que l'appli est ouverte. Devant une chaîne, c'est le lecteur
+  // natif qui montre le message ; sinon une fenêtre de la page.
+  var dernierRappel = null, rappelOccupe = false;
+  function ouvrirChaineRappel(r) {
+    if (Player.isOpen && Player.isOpen()) Player.close();
+    Player.open(r.url, r.name, { live: true, epgKey: r.epgKey, logo: r.logo });
+  }
+  function fermerRappel() { $id('rappelModal').style.display = 'none'; scheduleStartFocus(); }
+  function verifierRappels() {
+    if (rappelOccupe || $id('rappelModal').style.display !== 'none') return;
+    var r = Agenda.rappelDu(Date.now());
+    if (!r) return;
+    var natif = Player.rappelNatif ? Player.rappelNatif(r) : null;
+    if (natif) {
+      rappelOccupe = true;
+      dernierRappel = r;
+      natif.then(function (montre) {
+        rappelOccupe = false;
+        if (montre) Agenda.oterRappel(r.url, r.debut);
+      });
+      return;
+    }
+    if (document.hidden) return;   // appli en arrière-plan : au prochain passage
+    dernierRappel = r;
+    Agenda.oterRappel(r.url, r.debut);
+    $id('rappelTitre').textContent = '🔔 ' + r.titre;
+    $id('rappelSub').textContent = r.name + ' · ' + heure(r.debut);
+    $id('rappelModal').style.display = 'flex';
+    $id('rappelOui').focus();
+  }
+  setInterval(verifierRappels, 15000);
+
+  // ---------- séries à enregistrer ----------
+  // Compare chaque série suivie au guide et programme les nouveaux épisodes.
+  // Un passage à la fois : deux en parallèle programmeraient deux fois.
+  var suiviEnCours = Promise.resolve();
+  function suivreSeries() {
+    suiviEnCours = suiviEnCours.then(function () {
+      var pl = state.playlist, regles = Agenda.series().filter(function (s) { return pl && s.playlistId === pl.id; });
+      if (!regles.length || !state.epgMap || !Recorder.isAvailable()) return null;
+      var bilan = { ajoutes: 0, conflits: [] };
+      return regles.reduce(function (suite, regle) {
+        return suite.then(function () { return Recorder.listScheduled(); }).then(function (prevus) {
+          var r = Agenda.aProgrammer(regle, Epg.progsFor(state.epgMap, regle.epgKey, regle.name), prevus, Date.now());
+          bilan.conflits = bilan.conflits.concat(r.conflits);
+          bilan.ajoutes += r.ajouter.length - r.retirer.length;
+          return r.retirer.reduce(function (s, p) { return s.then(function () { return Recorder.cancelScheduled(p.id); }); }, Promise.resolve())
+            .then(function () {
+              return r.ajouter.reduce(function (s, e) {
+                return s.then(function () { return Recorder.schedule({ url: regle.url, name: e.titre, key: regle.epgKey }, e.start, e.stop); });
+              }, Promise.resolve());
+            });
+        });
+      }, Promise.resolve()).then(function () {
+        if (isTabActive('maliste')) renderEnregistrements();
+        return bilan;
+      });
+    }).catch(function (err) { console.warn('Séries', err && err.message); return null; });
+    return suiviEnCours;
+  }
+  function suivreSerie(item, prog) {
+    if (!Agenda.poserSerie(item, prog, state.playlist && state.playlist.id)) { toast('Série impossible à suivre.'); return; }
+    suivreSeries().then(function (b) {
+      if (!b) { toast('Série suivie. Les épisodes seront programmés au prochain chargement du guide.'); return; }
+      var n = b.ajoutes;
+      toast('Série suivie — ' + (n > 0 ? n + ' enregistrement' + (n > 1 ? 's' : '') + ' programmé' + (n > 1 ? 's' : '') : 'aucun nouvel épisode annoncé pour l’instant') +
+        (b.conflits.length ? '. En même temps que « ' + b.conflits[0].avec + ' » : non programmé.' : ''));
+    });
+  }
+  function nePlusSuivre(url, titre) {
+    var regle = Agenda.serieDe(url, titre);
+    if (!regle) return Promise.resolve();
+    Agenda.oterSerie(url, titre);
+    // Les épisodes déjà programmés partent avec la règle.
+    return suiviEnCours.then(function () { return Recorder.listScheduled(); }).then(function (prevus) {
+      return Promise.all(prevus.filter(function (p) { return p.url === url && Agenda.cleTitre(p.title) === regle.cle; })
+        .map(function (p) { return Recorder.cancelScheduled(p.id); }));
+    }).then(function () { toast('« ' + regle.titre + ' » n’est plus suivie.'); });
+  }
 
   function progAction(box, libelle, onClick, primaire) {
     var b = el('button', primaire ? 'primary' : 'ghost', libelle);
@@ -2190,6 +2283,7 @@
   }
 
   function openProgActions(item, prog) {
+    avantFiche = document.activeElement;
     var maintenant = Date.now();
     var enCours = prog.start <= maintenant && prog.stop > maintenant;
     var aVenir = prog.start > maintenant;
@@ -2242,6 +2336,16 @@
           }).catch(function (err) { toast('Programmation impossible : ' + err.message); });
         });
       }
+      if (prog.titre) {
+        if (Agenda.serieDe(item.url, prog.titre)) progAction(box, '🔁 Ne plus enregistrer la série', function () { nePlusSuivre(item.url, prog.titre); });
+        else progAction(box, '🔁 Enregistrer la série', function () { suivreSerie(item, prog); });
+      }
+    }
+    if (aVenir) {
+      if (Agenda.aRappel(item.url, prog.start)) progAction(box, '🔕 Ne plus me prévenir', function () { Agenda.oterRappel(item.url, prog.start); toast('Rappel retiré.'); });
+      else progAction(box, '🔔 Me prévenir', function () {
+        toast(Agenda.poserRappel(item, prog) ? 'Rappel à ' + heure(prog.start) + ', si l’appli est ouverte.' : 'Rappel impossible : mémoire pleine.');
+      });
     }
 
     $id('progModal').style.display = 'flex';
@@ -2741,10 +2845,28 @@
         row.appendChild(left);
         var del = el('button', null, '🗑️');
         del.title = 'Annuler';
-        del.addEventListener('click', function () { Recorder.cancelScheduled(it.id).then(renderEnregistrements); });
+        del.addEventListener('click', function () {
+          Agenda.exclure(it, Date.now());
+          Recorder.cancelScheduled(it.id).then(renderEnregistrements);
+        });
         row.appendChild(del);
         container.appendChild(row);
       });
+    });
+
+    var suivies = Agenda.series(), boiteSeries = $id('listeSeries');
+    $id('carteSeries').style.display = suivies.length ? '' : 'none';
+    boiteSeries.innerHTML = '';
+    suivies.forEach(function (s) {
+      var row = el('div', 'projet'), left = el('div'); left.style.flex = '1';
+      left.appendChild(el('div', 'p-nom', s.titre));
+      left.appendChild(el('div', 'p-sub', s.name + ' · vers ' + ('0' + Math.floor(s.minute / 60)).slice(-2) + ':' + ('0' + s.minute % 60).slice(-2)));
+      row.appendChild(left);
+      var del = el('button', null, '🗑️');
+      del.title = 'Ne plus suivre';
+      del.addEventListener('click', function () { nePlusSuivre(s.url, s.titre).then(renderEnregistrements); });
+      row.appendChild(del);
+      boiteSeries.appendChild(row);
     });
 
     Recorder.listRecordings().then(function (items) {
@@ -2878,7 +3000,8 @@
   }
   // Barres d'avancement et changements d'émission.
   setInterval(function () {
-    if (!document.hidden && state.epgMap && isTabActive('accueil') && !(Player.isOpen && Player.isOpen())) majAccueil();
+    if (!document.hidden && state.epgMap && isTabActive('accueil') && !(Player.isOpen && Player.isOpen()) &&
+      $id('progModal').style.display === 'none') majAccueil();
   }, 60000);
 
   function renderAccueil() {
@@ -2971,6 +3094,27 @@
       container.appendChild(grilleRec);
     }
 
+    // ---- Ce soir : l'émission de la soirée sur les favorites, puis sur les
+    // dernières chaînes. Chaque ligne s'efface quand l'émission commence.
+    if (state.epgMap) {
+      var vuesSoir = {}, soiree = [];
+      favs.filter(function (f) { return f.kind === 'direct' || f.kind === 'live'; }).concat(recentes).forEach(function (f) {
+        if (soiree.length >= 6 || vuesSoir[f.url]) return;
+        var p = Agenda.ceSoir(Epg.progsFor(state.epgMap, cleEpg(f), f.name), Date.now());
+        if (p) { vuesSoir[f.url] = true; soiree.push({ chaine: { url: f.url, name: f.name, logo: f.logo, epgKey: cleEpg(f) }, prog: p }); }
+      });
+      if (soiree.length) {
+        sectionAccueil(container, '🌙 Ce soir');
+        var listeSoir = el('div', 'now-liste');
+        soiree.forEach(function (s) {
+          var l = ligneEmission(s.chaine, s.prog, heure(s.prog.start) + ' · ' + s.chaine.name, function () { openProgActions(s.chaine, s.prog); });
+          l.dataset.cle = 'soir|' + s.chaine.url;
+          listeSoir.appendChild(l);
+        });
+        container.appendChild(listeSoir);
+      }
+    }
+
     // ---- Reprendre : films et épisodes laissés en cours de route. La
     // position était déjà mémorisée (Store.setProgress depuis le lecteur),
     // mais elle ne se voyait que sous forme de barre sur une vignette, à
@@ -3033,6 +3177,11 @@
   }
 
   function ligneMaintenant(fav, prog) {
+    return ligneEmission(fav, prog, fav.name, function () {
+      Player.open(fav.url, fav.name, { live: true, epgKey: fav.epgKey, logo: fav.logo });
+    });
+  }
+  function ligneEmission(fav, prog, entete, onOpen) {
     var ligne = el('div', 'now-ligne');
     if (fav.logo) {
       var img = document.createElement('img');
@@ -3041,12 +3190,12 @@
       ligne.appendChild(img);
     }
     var txt = el('div', 'now-txt');
-    txt.appendChild(el('div', 'now-chaine', fav.name));
+    txt.appendChild(el('div', 'now-chaine', entete));
     txt.appendChild(el('div', 'now-prog', prog.titre));
     ligne.appendChild(txt);
     // Reste de l'émission, en barre : dit d'un coup d'oeil s'il est encore
     // temps de s'y mettre.
-    if (prog.start != null && prog.stop != null && prog.stop > prog.start) {
+    if (prog.start != null && prog.stop > prog.start && prog.start <= Date.now()) {
       var avance = (Date.now() - prog.start) / (prog.stop - prog.start);
       var b = el('div', 'now-bar');
       var f = el('div', 'now-bar-fill');
@@ -3054,9 +3203,7 @@
       b.appendChild(f);
       txt.appendChild(b);
     }
-    ligne.addEventListener('click', function () {
-      Player.open(fav.url, fav.name, { live: true, epgKey: fav.epgKey, logo: fav.logo });
-    });
+    ligne.addEventListener('click', onOpen);
     return makeFocusable(ligne);
   }
 
@@ -3662,6 +3809,7 @@
     setupLecteurNatif();
     setupReprendreChaine();
     setupFondSonore();
+    Options.setupFrequence();
     setTimeout(majAccueilTv, 3000);
     var bOrdre = $id('btnOrdreFavoris');
     if (bOrdre) bOrdre.addEventListener('click', function () { ordreFavoris = !ordreFavoris; renderFavoris(); });

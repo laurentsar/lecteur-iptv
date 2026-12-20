@@ -98,8 +98,29 @@
     });
   }
 
+  function setupFrequence() {
+    var C = window.Capacitor, P = C && C.isNativePlatform && C.isNativePlatform() && C.Plugins && C.Plugins.NativePlayer;
+    var box = $id('optFrequence');
+    if (!P || !P.frequences || !box) return;
+    P.frequences().then(function (r) {
+      if (!r || !r.tv || !Array.isArray(r.hz)) return;   // téléphone : sans objet
+      $id('card-frequence').style.display = '';
+      var hz = r.hz.map(Number);
+      if (hz.length < 2) {
+        box.disabled = true;
+        $id('frequenceAide').textContent = 'Cet écran n’a qu’une fréquence (' + Math.round(hz[0] || 0) + ' Hz) : rien à adapter ici.';
+        return;
+      }
+      box.checked = Store.getFrequenceAuto();
+      box.addEventListener('change', function () {
+        Store.setFrequenceAuto(box.checked);
+        toast(box.checked ? 'L’écran s’adaptera à la prochaine chaîne ouverte' : 'Fréquence de l’écran fixe');
+      });
+    }).catch(function () {});
+  }
+
   global.Options = {
     setupModeTv: setupModeTv, setupFiltreNuit: setupFiltreNuit, setupLecteurNatif: setupLecteurNatif,
-    setupReprendreChaine: setupReprendreChaine, setupFondSonore: setupFondSonore
+    setupReprendreChaine: setupReprendreChaine, setupFondSonore: setupFondSonore, setupFrequence: setupFrequence
   };
 })(window);

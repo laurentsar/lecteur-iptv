@@ -213,6 +213,11 @@
   var K_FOND_SONORE = 'iptv:fondSonore';
   function getFondSonore() { return lsGet(K_FOND_SONORE, false) === true; }
   function setFondSonore(actif) { return lsSet(K_FOND_SONORE, !!actif); }
+  // Écran réglé sur la fréquence de la vidéo (TV). Éteint par défaut : le
+  // changement peut noircir l'écran une à deux secondes.
+  var K_FREQUENCE = 'iptv:frequenceAuto';
+  function getFrequenceAuto() { return lsGet(K_FREQUENCE, false) === true; }
+  function setFrequenceAuto(actif) { return lsSet(K_FREQUENCE, !!actif); }
 
   // Déplace un favori d'un cran (delta = -1 vers le haut, +1 vers le bas) :
   // l'ordre sert aussi au zapping dans les favoris.
@@ -415,6 +420,7 @@
     getLecteurNatif: getLecteurNatif, setLecteurNatif: setLecteurNatif,
     getDerniereChaine: getDerniereChaine, getRecentes: getRecentes, setDerniereChaine: setDerniereChaine,
     getReprendreChaine: getReprendreChaine, setReprendreChaine: setReprendreChaine,
+    getFrequenceAuto: getFrequenceAuto, setFrequenceAuto: setFrequenceAuto,
     getFondSonore: getFondSonore, setFondSonore: setFondSonore, deplacerFavori: deplacerFavori,
     getGuideAvecProgramme: getGuideAvecProgramme, setGuideAvecProgramme: setGuideAvecProgramme,
     getModeTv: getModeTv, modeTvChoisi: modeTvChoisi, setModeTv: setModeTv,

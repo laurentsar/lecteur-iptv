@@ -1,0 +1,53 @@
+/* Soirée, rappels et séries à enregistrer (www/agenda.js). */
+const mem = {};
+global.localStorage = { getItem: k => (k in mem ? mem[k] : null), setItem: (k, v) => { mem[k] = v; } };
+const A = require('../www/agenda.js');
+let ok = 0, ko = 0;
+function est(nom, a, b) { a = JSON.stringify(a); b = JSON.stringify(b); if (a === b) { ok++; console.log('  ✓ ' + nom); } else { ko++; console.log('  ✗ ' + nom + '\n      obtenu  ' + a + '\n      attendu ' + b); } }
+const t = (j, h, m) => new Date(2026, 6, j, h, m || 0).getTime();
+const p = (titre, a, b) => ({ titre, start: a, stop: b });
+const soir = [p('JT', t(10, 20), t(10, 20, 45)), p('Météo', t(10, 20, 45), t(10, 20, 55)), p('Film', t(10, 21, 5), t(10, 23)), p('Débat', t(10, 23), t(11, 0))];
+est('ce soir : le plus long, pas la météo', A.ceSoir(soir, t(10, 12)).titre, 'Film');
+est('ce soir : commencé, plus rien', A.ceSoir(soir, t(10, 21, 30)), null);
+est('ce soir : émission qui couvre la soirée', A.ceSoir([p('Gala', t(10, 20, 30), t(10, 23))], t(10, 12)).titre, 'Gala');
+est('ce soir : rien dans le guide', A.ceSoir([], t(10, 12)), null);
+
+const tf1 = { url: 'u1', name: 'TF1' };
+A.poserRappel(tf1, soir[2]); A.poserRappel(tf1, soir[2]);
+est('rappel posé une seule fois', A.rappels().length, 1);
+est('rappel : pas encore', A.rappelDu(t(10, 21, 3)), null);
+est('rappel : une minute avant', A.rappelDu(t(10, 21, 4)).titre, 'Film');
+est('rappel : gardé tant que non confirmé', A.rappelDu(t(10, 21, 6)).name, 'TF1');
+est('rappel : périmé, effacé', [A.rappelDu(t(10, 21, 11)), A.rappels().length], [null, 0]);
+A.poserRappel(tf1, soir[2]); A.oterRappel('u1', soir[2].start);
+est('rappel retiré', A.aRappel('u1', soir[2].start), false);
+
+est('titres : même série', [A.cleTitre('Koh-Lanta (S25 E3)'), A.cleTitre('KOH-LANTA S25E4 - La finale'), A.cleTitre('Koh-Lanta, saison 25')], ['kohlanta', 'kohlanta', 'kohlanta']);
+est('titres : « Esprits criminels » intact', A.cleTitre('Esprits criminels'), 'espritscriminels');
+est('titres : « S.W.A.T. » et « 24 » intacts', [A.cleTitre('S.W.A.T.'), A.cleTitre('24')], ['swat', '24']);
+const ep = [p('Série S1 E1', t(10, 21, 5), t(10, 22)), p('Série S1 E2', t(10, 22), t(10, 22, 55)), p('Autre', t(11, 21), t(11, 23)), p('Série', t(12, 3), t(12, 4)), p('Série S1 E3', t(17, 21, 10), t(17, 22))];
+A.poserSerie(tf1, ep[0], 'p1');
+const R = () => A.serieDe('u1', 'Série S1 E9');
+est('règle retrouvée par un autre épisode', R().titre, 'Série S1 E1');
+let r = A.aProgrammer(R(), ep, [], t(10, 12));
+const M = 5 * 60000;
+est('épisodes enchaînés réunis, rediffusion de nuit ignorée', r.ajouter.map(x => [x.start, x.stop]), [[t(10, 21, 5), t(10, 22, 55) + M], [t(17, 21, 10), t(17, 22) + M]]);
+const prevus = r.ajouter.map((x, i) => ({ id: 'i' + i, url: 'u1', title: x.titre, startAtMs: x.start, endAtMs: x.stop }));
+r = A.aProgrammer(R(), ep, prevus, t(10, 12));
+est('deuxième passage : rien à changer', [r.ajouter.length, r.retirer.length, r.conflits.length], [0, 0, 0]);
+const decale = ep.map(x => x === ep[4] ? p(x.titre, t(17, 21, 30), t(17, 22, 20)) : x);
+r = A.aProgrammer(R(), decale, prevus, t(10, 12));
+est('horaire changé : remplacé', [r.retirer.map(x => x.id), r.ajouter.map(x => x.start)], [['i1'], [t(17, 21, 30)]]);
+r = A.aProgrammer(R(), ep, [{ id: 'x', url: 'u2', title: 'Match', startAtMs: t(10, 20, 30), endAtMs: t(10, 22, 30) }], t(10, 12));
+est('chevauchement : signalé, pas programmé', [r.conflits.map(x => x.avec), r.ajouter.length], [['Match'], 1]);
+r = A.aProgrammer(R(), ep, [{ id: 'x', url: 'u2', title: 'JT', startAtMs: t(10, 20), endAtMs: t(10, 21, 5) + M }], t(10, 12));
+est('marge de fin du précédent : pas un conflit', [r.conflits.length, r.ajouter.length], [0, 2]);
+A.exclure(prevus[0], t(10, 12));
+r = A.aProgrammer(R(), ep, [], t(10, 12));
+est('épisode annulé à la main : pas repris', r.ajouter.map(x => x.start), [t(17, 21, 10)]);
+A.oterSerie('u1', 'Série');
+est('règle retirée', A.series().length, 0);
+mem['iptv:series'] = '{cassé';
+est('stockage abîmé : liste vide', A.series(), []);
+console.log(`\n=== ${ok} réussis, ${ko} échoués ===`);
+process.exit(ko ? 1 : 0);

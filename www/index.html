@@ -202,6 +202,11 @@
           <h2>Programmés</h2>
           <div id="listeProgrammes"></div>
         </div>
+        <div class="card" id="carteSeries" style="display:none">
+          <h2>Séries suivies</h2>
+          <p class="hint">Les nouveaux épisodes sont programmés à l'ouverture de l'appli, dès que le guide les annonce.</p>
+          <div id="listeSeries"></div>
+        </div>
         <div class="card">
           <h2>Terminés</h2>
           <div id="listeEnregistrements"></div>
@@ -259,6 +264,11 @@
             <h2>Son en arrière-plan</h2>
             <p class="hint">Téléphone : écran verrouillé pendant une chaîne en direct, le son continue (comme une radio), l'image revient au déverrouillage.</p>
             <label style="display:flex; align-items:center; gap:8px; margin-top:8px"><input type="checkbox" id="optFondSonore" /> Continuer le son écran verrouillé</label>
+          </div>
+          <div class="card" id="card-frequence" style="display:none">
+            <h2>Fréquence d'image</h2>
+            <p class="hint" id="frequenceAide">L'écran se règle sur la fréquence de la chaîne ou du film : mouvements plus réguliers. La TV peut rester noire une à deux secondes au changement.</p>
+            <label style="display:flex; align-items:center; gap:8px; margin-top:8px"><input type="checkbox" id="optFrequence" /> Adapter l'écran à la chaîne</label>
           </div>
           <div class="card">
             <h2>Au démarrage</h2>
@@ -438,6 +448,17 @@
 
   <!-- Actions sur une émission du Guide : regarder, enregistrer tout de suite,
        ou programmer l'enregistrement. Ouvert au clic sur un bloc du Guide. -->
+  <div id="rappelModal" class="version-picker" style="display:none">
+    <div class="version-picker-card">
+      <h3 id="rappelTitre"></h3>
+      <p class="hint" id="rappelSub"></p>
+      <div class="row" style="margin-top:4px">
+        <button id="rappelOui" class="primary">▶ Regarder</button>
+        <button id="rappelNon" class="ghost">Ignorer</button>
+      </div>
+    </div>
+  </div>
+
   <div id="progModal" class="version-picker" style="display:none">
     <div class="version-picker-card">
       <h3 id="progModalTitle">Émission</h3>
@@ -519,7 +540,7 @@
   </div>
 
   <script>
-    window.APP_VERSION = '3.24';
+    window.APP_VERSION = '3.25';
     window.UPDATE_REPO = 'laurentsar/lecteur-iptv';
     // Adresse de la version web, utilisée par la passerelle VR de l'APK :
     // le relief exige WebXR, que seule la PWA obtient (voir setupPontVr dans
@@ -551,6 +572,7 @@
   <script src="flux.js"></script>
   <script src="natif-pont.js"></script>
   <script src="rattrapage.js"></script>
+  <script src="agenda.js"></script>
   <script src="catalogue.js"></script>
   <script src="player.js"></script>
   <script src="recorder.js"></script>

@@ -296,7 +296,15 @@ public class RecordingService extends Service {
     private static volatile boolean running = false;
     private static volatile String runningTitle = null;
 
+    // Marge ajoutée après une émission (MARGE_FIN_MS dans www/agenda.js), plus
+    // une minute : dans ce délai, l'enregistrement suivant passe devant.
+    private static final long MARGE_CEDEE_MS = 6 * 60 * 1000L;
+    private static final long PLACE_MIN_OCTETS = 500L * 1024 * 1024;
+
     private final AtomicBoolean stopFlag = new AtomicBoolean(false);
+    private volatile boolean plein = false;
+    private volatile long finPrevueMs = -1;
+    private volatile Intent suivant = null;
     private Thread worker;
     private PowerManager.WakeLock wakeLock;
 
@@ -323,10 +331,21 @@ public class RecordingService extends Service {
             stopFlag.set(true);
             return START_NOT_STICKY;
         }
-        if (worker != null && worker.isAlive()) {
-            // Un seul enregistrement à la fois : celui-ci est ignoré (une
-            // programmation qui tombe pendant un enregistrement manuel, par
-            // exemple). Limitation assumée pour garder le service simple.
+        if (worker != null) {   // remis à null quand le service a tout refermé
+            // Android exige startForeground() après CHAQUE
+            // startForegroundService(), même service déjà en avant-plan :
+            // sans lui, l'appli est arrêtée au bout de quelques secondes.
+            promouvoir(runningTitle != null ? runningTitle : "Enregistrement", elapsedLabel());
+            // Un seul enregistrement à la fois. Celui en cours n'en est plus
+            // qu'à sa marge de fin : il cède la place au suivant. Sinon le
+            // nouveau est ignoré (programmation pendant un enregistrement
+            // manuel, par exemple) — limitation assumée.
+            boolean termine = !worker.isAlive()
+                    || (finPrevueMs > 0 && finPrevueMs - System.currentTimeMillis() <= MARGE_CEDEE_MS);
+            if (termine && intent.getStringExtra("url") != null) {
+                suivant = intent;
+                stopFlag.set(true);
+            }
             return START_NOT_STICKY;
         }
 
@@ -340,16 +359,12 @@ public class RecordingService extends Service {
             return START_NOT_STICKY;
         }
         stopFlag.set(false);
+        plein = false;
+        finPrevueMs = endAtMs;
         running = true;
         runningTitle = title;
 
-        createChannelIfNeeded();
-        Notification notif = buildNotification(title, "Démarrage…");
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-        } else {
-            startForeground(NOTIF_ID, notif);
-        }
+        promouvoir(title, "Démarrage…");
 
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         if (pm != null) {
@@ -369,6 +384,26 @@ public class RecordingService extends Service {
         return START_NOT_STICKY;
     }
 
+    private void promouvoir(String title, String text) {
+        createChannelIfNeeded();
+        Notification notif = buildNotification(title, text);
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        } else {
+            startForeground(NOTIF_ID, notif);
+        }
+    }
+
+    // Les séries s'enregistrent sans personne devant l'écran : remplir tout le
+    // stockage bloquerait la TV entière. On s'arrête avant, fichier gardé.
+    private void surveillerPlace() {
+        File dir = getExternalFilesDir(null);
+        if (dir != null && dir.getUsableSpace() < PLACE_MIN_OCTETS) {
+            plein = true;
+            stopFlag.set(true);
+        }
+    }
+
     private void doRecord(String id, String url, String title, long endAtMs) {
         File dir = new File(getExternalFilesDir(null), "recordings");
         if (!dir.exists()) {
@@ -379,13 +414,17 @@ public class RecordingService extends Service {
         long startedAt = System.currentTimeMillis();
         String status;
         String error = null;
+        surveillerPlace();
         try (FileOutputStream out = new FileOutputStream(outFile)) {
             if (url.toLowerCase(Locale.ROOT).contains(".m3u8")) {
                 recordHls(url, out, endAtMs);
             } else {
                 recordRaw(url, out, endAtMs);
             }
-            status = stopFlag.get() ? "stopped" : "done";
+            status = plein ? "error" : suivant != null ? "done" : stopFlag.get() ? "stopped" : "done";
+            if (plein) {
+                error = "plus assez de place sur l'appareil";
+            }
         } catch (Exception e) {
             status = "error";
             error = e.getMessage();
@@ -393,13 +432,27 @@ public class RecordingService extends Service {
         long size = outFile.exists() ? outFile.length() : 0;
         Recordings.markRecordingFinished(this, id, outFile.getAbsolutePath(), status, error, size, startedAt);
 
-        running = false;
-        runningTitle = null;
         if (wakeLock != null && wakeLock.isHeld()) {
             wakeLock.release();
         }
-        stopForeground(true);
-        stopSelf();
+        // La suite sur le fil principal, celui d'onStartCommand : un
+        // enregistrement demandé à cet instant ne peut pas se perdre.
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(new Runnable() {
+            @Override
+            public void run() {
+                worker = null;
+                running = false;
+                runningTitle = null;
+                Intent apres = suivant;
+                suivant = null;
+                if (apres != null) {
+                    onStartCommand(apres, 0, 0);
+                    return;
+                }
+                stopForeground(true);
+                stopSelf();
+            }
+        });
     }
 
     // ---------- capture HLS (.m3u8) : playlist glissante en direct, un
@@ -467,6 +520,7 @@ public class RecordingService extends Service {
             }
             if (System.currentTimeMillis() - lastNotify > 30000) {
                 updateNotification(runningTitle, elapsedLabel());
+                surveillerPlace();
                 lastNotify = System.currentTimeMillis();
             }
             if (ended) {
@@ -523,6 +577,7 @@ public class RecordingService extends Service {
                     consecutiveFailures = 0;
                     if (System.currentTimeMillis() - lastNotify > 30000) {
                         updateNotification(runningTitle, elapsedLabel());
+                        surveillerPlace();
                         lastNotify = System.currentTimeMillis();
                     }
                 }

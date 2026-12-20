@@ -126,6 +126,7 @@ public class NativePlayerPlugin extends Plugin {
         // la renvoie régulièrement pour qu'elle continue d'être suivie.
         intent.putExtra("positionMs", call.getLong("positionMs", 0L));
         intent.putExtra("fondSonore", call.getBoolean("fondSonore", false));
+        intent.putExtra("frequenceAuto", call.getBoolean("frequenceAuto", false));
         getActivity().startActivity(intent);
         call.resolve();
     }
@@ -240,6 +241,63 @@ public class NativePlayerPlugin extends Plugin {
             });
         }
         call.resolve();
+    }
+
+    // Rappel « Me prévenir » : la page dit quoi, cet écran l'affiche s'il est
+    // bien visible. affiche = false : elle réessaiera un peu plus tard.
+    @PluginMethod
+    public void rappel(final PluginCall call) {
+        final String titre = call.getString("titre", "");
+        final String chaine = call.getString("chaine", "");
+        final String url = call.getString("url", "");
+        final NativePlayerActivity activity = NativePlayerActivity.current();
+        if (activity == null) {
+            JSObject non = new JSObject();
+            non.put("affiche", false);
+            call.resolve(non);
+            return;
+        }
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                JSObject ret = new JSObject();
+                ret.put("affiche", activity.montrerRappel(titre, chaine, url));
+                call.resolve(ret);
+            }
+        });
+    }
+
+    // Rappel accepté pour une chaîne absente de la liste de zapping (ou
+    // pendant un film) : la page l'ouvre après la fermeture de cet écran.
+    static void notifyRappel(String url) {
+        if (instance == null) {
+            return;
+        }
+        JSObject data = new JSObject();
+        data.put("url", url);
+        instance.notifyListeners("rappel", data);
+    }
+
+    // Fréquences de cet écran à sa définition actuelle, pour n'activer
+    // l'option « Adapter l'écran » que là où elle sert.
+    @PluginMethod
+    public void frequences(PluginCall call) {
+        android.view.Display ecran = getActivity().getWindowManager().getDefaultDisplay();
+        android.view.Display.Mode actuel = ecran.getMode();
+        JSArray hz = new JSArray();
+        for (android.view.Display.Mode m : ecran.getSupportedModes()) {
+            if (m.getPhysicalWidth() == actuel.getPhysicalWidth()
+                    && m.getPhysicalHeight() == actuel.getPhysicalHeight()) {
+                hz.put(String.valueOf(m.getRefreshRate()));
+            }
+        }
+        android.app.UiModeManager mode = (android.app.UiModeManager) getContext()
+                .getSystemService(android.content.Context.UI_MODE_SERVICE);
+        JSObject ret = new JSObject();
+        ret.put("hz", hz);
+        ret.put("tv", mode != null && mode.getCurrentModeType()
+                == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION);
+        call.resolve(ret);
     }
 
     // « Reprendre au début » : la page connaît l'adresse de l'archive, elle
@@ -847,6 +905,10 @@ public class NativePlayerActivity extends AppCompatActivity {
                 .setMediaSourceFactory(new FabriqueSources(this))
                 .setWakeMode(C.WAKE_MODE_NETWORK)
                 .build();
+        if (frequenceImage != null) {
+            frequenceImage.nouvelle();
+            joueur.setVideoFrameMetadataListener(frequenceImage);
+        }
         joueur.addAnalyticsListener(new androidx.media3.exoplayer.analytics.AnalyticsListener() {
             @Override
             public void onVideoDecoderInitialized(EventTime eventTime, String decoderName,
@@ -1433,6 +1495,9 @@ public class NativePlayerActivity extends AppCompatActivity {
         isLive = getIntent().getBooleanExtra("live", false);
         startPositionMs = getIntent().getLongExtra("positionMs", 0L);
         fondSonore = getIntent().getBooleanExtra("fondSonore", false);
+        if (getIntent().getBooleanExtra("frequenceAuto", false) && surTelevision()) {
+            frequenceImage = new FrequenceImage(this);
+        }
 
         // Liste de zapping déposée par le plugin (même processus).
         channels = NativePlayerPlugin.channels;
@@ -1872,6 +1937,115 @@ public class NativePlayerActivity extends AppCompatActivity {
         return isLive && channels.size() >= 2;
     }
 
+    // ---------- Rappel « Me prévenir » ----------
+    private static final long RAPPEL_MS = 20000;
+    // OK pressé pile quand le message arrive visait autre chose.
+    private static final long RAPPEL_GARDE_MS = 800;
+    private android.widget.TextView rappelView;
+    private String rappelUrl = null;
+    private long rappelDepuis = 0;
+    private int toucheRappel = 0;
+    private boolean visible = false;
+
+    private final Runnable finRappel = new Runnable() {
+        @Override
+        public void run() {
+            fermerRappel();
+        }
+    };
+
+    private void fermerRappel() {
+        rappelUrl = null;
+        uiHandler.removeCallbacks(finRappel);
+        if (rappelView != null) {
+            rappelView.setVisibility(View.GONE);
+        }
+    }
+
+    /** Faux si l'écran n'est pas visible : le rappel n'aurait été vu de personne. */
+    boolean montrerRappel(String titre, String chaine, String url) {
+        if (!visible || isFinishing() || isInPip() || url.isEmpty()) {
+            return false;
+        }
+        if (url.equals(mediaUrl)) {
+            Toast.makeText(this, "🔔 " + titre + " commence", Toast.LENGTH_LONG).show();
+            return true;
+        }
+        if (rappelView == null) {
+            float d = getResources().getDisplayMetrics().density;
+            rappelView = new android.widget.TextView(this);
+            rappelView.setBackgroundResource(R.drawable.bg_player_card);
+            rappelView.setTextColor(0xFFFFFFFF);
+            rappelView.setTextSize(16);
+            rappelView.setLineSpacing(0, 1.2f);
+            rappelView.setPadding(Math.round(18 * d), Math.round(12 * d), Math.round(18 * d), Math.round(12 * d));
+            rappelView.setElevation(12 * d);
+            rappelView.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    accepterRappel();
+                }
+            });
+            android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                    android.view.Gravity.BOTTOM | android.view.Gravity.CENTER_HORIZONTAL);
+            lp.setMargins(Math.round(32 * d), 0, Math.round(32 * d), Math.round(48 * d));
+            addContentView(rappelView, lp);
+        }
+        rappelView.setText("🔔 " + titre + " commence sur " + chaine + "\\n"
+                + (surTelevision() ? "OK pour y aller    Retour pour ignorer" : "Toucher pour y aller"));
+        rappelView.setVisibility(View.VISIBLE);
+        rappelUrl = url;
+        rappelDepuis = android.os.SystemClock.uptimeMillis();
+        uiHandler.removeCallbacks(finRappel);
+        uiHandler.postDelayed(finRappel, RAPPEL_MS);
+        return true;
+    }
+
+    private void accepterRappel() {
+        String url = rappelUrl;
+        fermerRappel();
+        if (url == null) {
+            return;
+        }
+        if (miniGuide != null && miniGuide.ouvert()) {
+            miniGuide.fermer();
+        }
+        for (int i = 0; isLive && i < channels.size(); i++) {
+            if (url.equals(channels.get(i).url)) {
+                playChannel(i);
+                return;
+            }
+        }
+        NativePlayerPlugin.notifyRappel(url);
+        finish();
+    }
+
+    /** OK et Retour vont au message tant qu'il est affiché, relâchement et
+     * répétitions compris : sinon ils ouvriraient les commandes derrière. */
+    private boolean toucheRappel(KeyEvent event) {
+        int code = event.getKeyCode();
+        if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+            toucheRappel = 0;
+            boolean retour = code == KeyEvent.KEYCODE_BACK;
+            if (rappelUrl == null || !(retour || isOkKey(code))
+                    || android.os.SystemClock.uptimeMillis() - rappelDepuis < RAPPEL_GARDE_MS) {
+                return false;
+            }
+            toucheRappel = code;
+            if (retour) {
+                fermerRappel();
+            } else {
+                accepterRappel();
+            }
+            return true;
+        }
+        return toucheRappel != 0 && code == toucheRappel;
+    }
+
+    // Option « Adapter l'écran à la chaîne » (réglages, TV) ; null sinon.
+    private FrequenceImage frequenceImage;
+
     // Touches enfoncées dans cet écran.
     private final Set<Integer> enfoncees = new HashSet<>();
 
@@ -1889,6 +2063,9 @@ public class NativePlayerActivity extends AppCompatActivity {
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
             enfoncees.add(code);
         } else if (event.getAction() == KeyEvent.ACTION_UP && !enfoncees.remove(code)) {
+            return true;
+        }
+        if (toucheRappel(event)) {
             return true;
         }
         // onUserInteraction() n'est pas appelée pour les touches qu'on
@@ -2040,6 +2217,9 @@ public class NativePlayerActivity extends AppCompatActivity {
         startPositionMs = 0;
         qualiteForcee = false;
         mediaUrl = url;
+        if (frequenceImage != null) {
+            frequenceImage.nouvelle();
+        }
         fluxHls = estHls(url);
         mediaTitle = title == null ? "" : title;
         titleView.setText(mediaTitle);
@@ -3094,6 +3274,8 @@ public class NativePlayerActivity extends AppCompatActivity {
     @Override
     protected void onStop() {
         super.onStop();
+        visible = false;
+        fermerRappel();
         // Le bouton Accueil (ou tout passage en arrière-plan) ne détruit pas
         // l'activité — seul onStop() est appelé, pas onDestroy() — donc sans
         // ceci le son continuait à jouer indéfiniment en arrière-plan. Seule
@@ -3152,6 +3334,7 @@ public class NativePlayerActivity extends AppCompatActivity {
     @Override
     protected void onStart() {
         super.onStart();
+        visible = true;
         if (fondSonoreActif) {
             fondSonoreActif = false;
             try {
@@ -3196,6 +3379,7 @@ public class NativePlayerActivity extends AppCompatActivity {
         uiHandler.removeCallbacks(hideBannerRunnable);
         uiHandler.removeCallbacks(hideProgBarRunnable);
         uiHandler.removeCallbacks(numberRunnable);
+        uiHandler.removeCallbacks(finRappel);
         timeoutHandler.removeCallbacks(timeoutRunnable);
         if (castPlayer != null) {
             castPlayer.setSessionAvailabilityListener(null);
@@ -3800,7 +3984,7 @@ def patch_main_activity():
 
 write_if_changed(PKG_DIR + "/NativePlayerPlugin.java", PLUGIN_JAVA)
 write_if_changed(PKG_DIR + "/NativePlayerActivity.java", ACTIVITY_JAVA)
-for _nom in ("DirectDiffere", "SourceDifferee", "MiniGuide"):
+for _nom in ("DirectDiffere", "SourceDifferee", "MiniGuide", "Cadence", "FrequenceImage"):
     write_if_changed(PKG_DIR + "/" + _nom + ".java", open("native/lecteur/" + _nom + ".java", encoding="utf-8").read())
 write_if_changed(PKG_DIR + "/CastOptionsProvider.java", CAST_OPTIONS_PROVIDER_JAVA)
 write_if_changed(RES_DIR + "/layout/activity_native_player.xml", LAYOUT_XML)
