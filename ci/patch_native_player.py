@@ -393,13 +393,13 @@ public class NativePlayerActivity extends AppCompatActivity {
 
     // Durée d'affichage du bandeau de chaîne après un zapping, alignée sur
     // celle du bandeau équivalent du lecteur web (showZapBanner), un peu plus court.
-    private static final long BANNER_MS = 2500;
+    private static final long BANNER_MS = 1500;
     // Délai après la dernière touche numérique avant de rejoindre la chaîne :
     // il faut laisser le temps de composer un numéro à deux ou trois chiffres.
     private static final long NUMBER_MS = 1500;
     // Inactivité avant effacement de la barre du haut. Court : elle cache
     // l'image de la chaîne qu'on vient d'ouvrir.
-    private static final long UI_IDLE_MS = 2500;
+    private static final long UI_IDLE_MS = 2000;
     // Fréquence de remontée de la position de lecture, alignée sur celle du
     // lecteur web (saveProgress toutes les 5 s).
     private static final long PROGRESS_MS = 5000;
@@ -1536,7 +1536,7 @@ public class NativePlayerActivity extends AppCompatActivity {
             // Elles s'ouvraient seules au lancement et à chaque chargement :
             // sur un direct, seulement à la demande (OK, toucher), et brièvement.
             playerView.setControllerAutoShow(false);
-            playerView.setControllerShowTimeoutMs(2500);
+            playerView.setControllerShowTimeoutMs(2000);
             playerView.hideController();
             if (surTelevision()) {
                 topBar.setVisibility(View.GONE);
@@ -1683,7 +1683,9 @@ public class NativePlayerActivity extends AppCompatActivity {
     @Override
     public void onUserInteraction() {
         super.onUserInteraction();
-        showChrome();
+        if (!directTv()) {
+            showChrome();
+        }
     }
 
     // Les dialogues (pistes, liste des chaînes) épinglent la barre le temps
@@ -1870,15 +1872,31 @@ public class NativePlayerActivity extends AppCompatActivity {
         return isLive && channels.size() >= 2;
     }
 
+    // Touches enfoncées dans cet écran.
+    private final Set<Integer> enfoncees = new HashSet<>();
+
+    // Direct sur une télé : l'image d'abord, l'habillage à la demande (OK).
+    private boolean directTv() {
+        return isLive && surTelevision();
+    }
+
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         int code = event.getKeyCode();
+        // Le OK qui choisit une chaîne dans la page est souvent relâché ici,
+        // une fois cet écran ouvert. PlayerView prend ce relâchement pour une
+        // demande de commandes et pose son voile gris sur l'image.
+        if (event.getAction() == KeyEvent.ACTION_DOWN) {
+            enfoncees.add(code);
+        } else if (event.getAction() == KeyEvent.ACTION_UP && !enfoncees.remove(code)) {
+            return true;
+        }
         // onUserInteraction() n'est pas appelée pour les touches qu'on
         // consomme ici : on réveille donc la barre explicitement.
         if (miniGuide != null && miniGuide.ouvert()) {
             return toucheMiniGuide(event);
         }
-        if (event.getAction() == KeyEvent.ACTION_DOWN) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN && (!directTv() || isOkKey(code))) {
             showChrome();
         }
         if (code == KeyEvent.KEYCODE_MENU) {
@@ -2186,7 +2204,10 @@ public class NativePlayerActivity extends AppCompatActivity {
         if (!nouveau) {
             return;
         }
-        showProgBar();
+        // Sur une télé, le bandeau de la chaîne le dit déjà.
+        if (!directTv()) {
+            showProgBar();
+        }
         bannerProg.setVisibility(View.VISIBLE);
         fadeIn(banner);
         uiHandler.removeCallbacks(hideBannerRunnable);
