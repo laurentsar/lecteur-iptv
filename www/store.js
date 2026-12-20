@@ -218,6 +218,8 @@
   function setLecteurNatif(actif) { return lsSet(K_NATIF, !!actif); }
 
   function getModeTv() { return lsGet(K_MODE_TV, false) === true; }
+  // false tant que personne n'a touché à la case : l'appli choisit alors seule.
+  function modeTvChoisi() { return lsGet(K_MODE_TV, null) !== null; }
   function setModeTv(actif) { return lsSet(K_MODE_TV, !!actif); }
 
   function getFiltreNuit() { return lsGet(K_FILTRE_NUIT, false) === true; }
@@ -400,7 +402,7 @@
     getReprendreChaine: getReprendreChaine, setReprendreChaine: setReprendreChaine,
     getFondSonore: getFondSonore, setFondSonore: setFondSonore, deplacerFavori: deplacerFavori,
     getGuideAvecProgramme: getGuideAvecProgramme, setGuideAvecProgramme: setGuideAvecProgramme,
-    getModeTv: getModeTv, setModeTv: setModeTv,
+    getModeTv: getModeTv, modeTvChoisi: modeTvChoisi, setModeTv: setModeTv,
     getFiltreNuit: getFiltreNuit, setFiltreNuit: setFiltreNuit,
     getFavoris: getFavoris, setFavoris: setFavoris, isFavori: isFavori, toggleFavori: toggleFavori,
     getProgress: getProgress, setProgress: setProgress, clearProgress: clearProgress,

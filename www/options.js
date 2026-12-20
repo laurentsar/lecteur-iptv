@@ -12,20 +12,34 @@
 
   // ---------- Affichage TV (grands caractères) ----------
   // Une interface pensée pour un téléphone tenu à 30 cm devient illisible sur
-  // une télé regardée à trois mètres. Réglage manuel et non détection
-  // automatique : rien ne permet d'identifier de façon fiable un téléviseur
-  // depuis la WebView (l'agent utilisateur d'un boîtier Android TV est celui
-  // d'un téléphone). Voir body.tv dans styles.css.
+  // une télé regardée à trois mètres. Dans l'APK, le système dit si l'appareil
+  // est une télé (TvLinkUI.whenTv) : le mode s'active alors tout seul, avec
+  // l'interface Android TV (html.atv : menu à gauche, deux volets). Ailleurs
+  // (PWA, navigateur), rien ne l'indique de façon fiable : réglage manuel.
+  // Décocher la case sur la télé rend l'ancienne présentation.
   function setupModeTv() {
     var box = $id('optModeTv');
     if (!box) return;
-    function appliquer(actif) { document.body.classList.toggle('tv', !!actif); }
+    var androidTv = false;
+    function appliquer(actif) {
+      var racine = document.documentElement;
+      var avant = racine.classList.contains('atv');
+      document.body.classList.toggle('tv', !!actif);
+      racine.classList.toggle('mode-tv', !!actif);
+      racine.classList.toggle('atv', !!actif && androidTv);
+      if (avant !== racine.classList.contains('atv')) global.dispatchEvent(new Event('interfacetv'));
+    }
     box.checked = Store.getModeTv();
     appliquer(box.checked);
     box.addEventListener('change', function () {
       Store.setModeTv(box.checked);
       appliquer(box.checked);
       toast(box.checked ? '📺 Affichage TV activé' : 'Affichage TV désactivé');
+    });
+    if (global.TvLinkUI && global.TvLinkUI.whenTv) global.TvLinkUI.whenTv(function () {
+      androidTv = true;
+      if (!Store.modeTvChoisi()) box.checked = true;
+      appliquer(box.checked);
     });
   }
 

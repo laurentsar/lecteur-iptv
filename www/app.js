@@ -202,6 +202,7 @@
       // action dès l'enfoncement.
       if (!node._longPress) { node.click(); return; }
       if (e.repeat) {
+        if (!downAt) return;   // touche enfoncée ailleurs, voir keyup
         // Les télécommandes qui répètent la touche permettent de déclencher
         // l'appui long sans attendre le relâchement (retour immédiat).
         if (!longFired && Date.now() - downAt >= LONG_PRESS_MS) { longFired = true; node._longPress(); }
@@ -212,9 +213,16 @@
     });
     node.addEventListener('keyup', function (e) {
       if (!isSelectKey(e) || !node._longPress) return;
+      // OK enfoncé sur un AUTRE élément (onglet, bouquet) qui a donné le
+      // focus à celui-ci avant le relâchement : sans cette garde, downAt = 0
+      // passait pour un appui très long — favori ajouté ou menu « Masquer »
+      // ouvert sans qu'on l'ait demandé.
+      var depuis = downAt;
+      downAt = 0;
       if (longFired) { longFired = false; return; }
+      if (!depuis) return;
       // Filet pour les télécommandes qui n'émettent aucune répétition.
-      if (Date.now() - downAt >= LONG_PRESS_MS) node._longPress();
+      if (Date.now() - depuis >= LONG_PRESS_MS) node._longPress();
       else node.click();
     });
     return node;
@@ -267,6 +275,7 @@
   function goTab(name) {
     document.querySelectorAll('.tab').forEach(function (b) { b.classList.toggle('active', b.dataset.tab === name); });
     document.querySelectorAll('.panel').forEach(function (p) { p.classList.toggle('active', p.id === 'tab-' + name); });
+    ouvrirPlus(/^(radio|youtube|jeux)$/.test(name));
     if (name === 'accueil') renderAccueil();
     else if (name === 'direct') renderKind('direct');
     else if (name === 'films') { $id('filmDetail').style.display = 'none'; $id('filmsRacine').style.display = ''; renderKind('films'); }
@@ -298,9 +307,15 @@
   function firstContentItem() {
     var panel = document.querySelector('.panel.active');
     if (!panel) return null;
+    // Fiche film ou série ouverte : « Regarder », ou la première saison.
+    var fiche = panel.querySelector('#filmDetail, #serieDetail');
+    if (fiche && fiche.style.display !== 'none') return pick(fiche.querySelectorAll('button.primary, summary'));
+    // Android TV, onglet Direct : on entre par le bouquet affiché.
+    if (panel.id === 'tab-direct' && estAtv()) return bouquetActifTv();
     // Une tuile d'abord ; à défaut seulement (liste encore vide), un filtre.
     var found = pick(panel.querySelectorAll('.scene3d')) ||
       pick(panel.querySelectorAll('.carte')) ||
+      pick(panel.querySelectorAll('.guide-chan')) ||
       pick(panel.querySelectorAll('.chip, .version-item')) ||
       // Les Réglages n'ont ni tuile ni filtre : leur contenu, ce sont les
       // catégories (<summary>). Sans cette ligne, le focus retombait sur
@@ -374,8 +389,14 @@
     setTimeout(function () { t.scrollIntoView({ block: 'center', behavior: 'smooth' }); }, 300);
   });
 
+  // Liste arrivée après la dernière tentative (gros compte Xtream, guide) :
+  // elle prend le focus, sauf si l'utilisateur a bougé entre-temps.
+  var jetonAttendu = -1;
+  function focusSiLibre() { if (jetonAttendu === focusToken) focusStart(); }
+
   function scheduleStartFocus() {
     var jeton = ++focusToken;
+    jetonAttendu = jeton;
     [0, 150, 400, 900, 1600].forEach(function (d) {
       setTimeout(function () { if (jeton === focusToken) focusStart(); }, d);
     });
@@ -383,13 +404,19 @@
 
   document.getElementById('tabs').addEventListener('click', function (e) {
     var b = e.target.closest('.tab');
-    if (b) goTab(b.dataset.tab);
+    if (!b) return;
+    if (b.id === 'tabPlus') { ouvrirPlus(!$id('tabs').classList.contains('plus')); return; }
+    goTab(b.dataset.tab);
   });
+  function ouvrirPlus(ouvert) {
+    $id('tabs').classList.toggle('plus', ouvert);
+    $id('tabPlus').setAttribute('aria-expanded', String(ouvert));
+  }
   // Logo/titre de l'en-tête : retour à l'accueil en un tap, comme le logo
   // d'un site web — makeFocusable() lui donne aussi Entrée/Espace (clavier,
   // D-pad TV), un <div> n'étant pas nativement activable au clavier.
   makeFocusable($id('brandHome')).addEventListener('click', function () { goTab('accueil'); });
-  window.AppNav = { goHome: function () { goTab('accueil'); } };
+  window.AppNav = { goHome: function () { goTab('accueil'); }, premier: firstContentItem };
 
   // Touche « Maison » (clavier physique/Bluetooth, ou télécommande TV quand
   // le navigateur/WebView la reçoit encore comme un évènement clavier — le
@@ -434,17 +461,47 @@
       return;
     }
     var filmDetail = $id('filmDetail');
-    if (filmDetail && filmDetail.style.display !== 'none') { filmDetail.style.display = 'none'; $id('filmsRacine').style.display = ''; return; }
+    if (filmDetail && filmDetail.style.display !== 'none') { filmDetail.style.display = 'none'; $id('filmsRacine').style.display = ''; rendreFocus('filmsRacine'); return; }
     var serieDetail = $id('serieDetail');
-    if (serieDetail && serieDetail.style.display !== 'none') { serieDetail.style.display = 'none'; $id('seriesRacine').style.display = ''; return; }
+    if (serieDetail && serieDetail.style.display !== 'none') { serieDetail.style.display = 'none'; $id('seriesRacine').style.display = ''; rendreFocus('seriesRacine'); return; }
     var activeTab = document.querySelector('.tab.active');
     // Depuis la liste des chaînes d'un bouquet (onglet Direct), un premier
     // retour ramène à la grille des bouquets — l'étape de navigation
     // intermédiaire équivalente aux fiches film/série ci-dessus — avant de
     // quitter l'onglet au retour suivant.
-    if (activeTab && activeTab.dataset.tab === 'direct' && (state.directView === 'liste' || state.directView === '3d')) { switchDirectView('bouquets'); return; }
+    if (activeTab && activeTab.dataset.tab === 'direct' && estAtv()) {
+      // Deux volets : des chaînes, Retour ramène au bouquet ; du bouquet, à l'accueil.
+      var ae = document.activeElement, actif = bouquetActifTv();
+      if (actif && ae && ae.closest('#listeDirect, #scene3d, #tab-direct .toolbar, #plusDirect')) { actif.focus(); return; }
+      goTab('accueil');
+      return;
+    }
+    if (activeTab && activeTab.dataset.tab === 'direct' && (state.directView === 'liste' || state.directView === '3d')) {
+      // Le focus revient sur le bouquet quitté (voir renderBouquetTiles), et
+      // les bouquets étrangers restent dépliés s'ils l'étaient.
+      var tous = state.bouquetsAllCountries;
+      state.bouquetRetour = state.activeCategory.direct;
+      switchDirectView('bouquets', tous);
+      scheduleStartFocus();
+      return;
+    }
     if (activeTab && activeTab.dataset.tab !== 'accueil') { goTab('accueil'); return; }
     quitterAppli();
+  }
+
+  // Fiche film/série refermée : le focus revient sur la carte qui l'avait
+  // ouverte (encore en place), sinon la télécommande repartait du haut.
+  var derniereCarte = {};
+  document.addEventListener('focusin', function (e) {
+    var t = e.target;
+    var racine = t && t.closest && t.closest('.carte') && t.closest('#filmsRacine, #seriesRacine');
+    if (racine) derniereCarte[racine.id] = { grille: t.parentNode, rang: Array.prototype.indexOf.call(t.parentNode.children, t) };
+  });
+  function rendreFocus(racineId) {
+    // Par rang : la grille est redessinée pendant que la fiche est ouverte.
+    var d = derniereCarte[racineId], c = d && d.grille.children[d.rang];
+    if (c && c.tabIndex >= 0 && c.offsetParent) { c.focus(); return; }
+    scheduleStartFocus();
   }
 
   // Quitter ferme l'appli pour de bon : processus et radio en arrière-plan
@@ -1224,6 +1281,11 @@
     // que l'allonger, on n'ajoute donc que la tranche manquante.
     var sig = signatureListe(items);
     var deja = (container._listeSig === sig && container._nbCartes < shown) ? container._nbCartes : 0;
+    // Même liste redessinée (guide TV arrivé entre-temps) : le focus garde sa
+    // ligne au lieu de se perdre avec l'ancienne carte.
+    var ae = document.activeElement, rangFocus = -1;
+    if (container._listeSig === sig && ae && ae.parentNode === container) rangFocus = Array.prototype.indexOf.call(container.children, ae);
+    if (ae === moreBtn) rangFocus = container._nbCartes || 0;
     // Le conteneur a pu être vidé entre-temps par l'appelant (message
     // « Chargement… » pendant une requête Xtream, par exemple) : la
     // signature seule ne suffit pas, on vérifie que les cartes sont
@@ -1245,9 +1307,13 @@
     container._listeSig = sig;
     container._nbCartes = Math.min(shown, items.length);
     moreBtn.style.display = items.length > shown ? '' : 'none';
+    if (rangFocus >= 0 && !container.contains(document.activeElement) && container.children[rangFocus]) container.children[rangFocus].focus();
+    if (shownKey === 'direct') focusListeTv();
+    focusSiLibre();
   }
 
   // ---------- En direct / Films (M3U ou Xtream) ----------
+  var renduXtream = {};
   function renderKind(kindKey) {
     var pl = state.playlist;
     var listId = kindKey === 'direct' ? 'listeDirect' : kindKey === 'films' ? 'listeFilms' : 'listeSeries';
@@ -1255,7 +1321,10 @@
     var chipsId = kindKey === 'direct' ? 'chipsDirect' : kindKey === 'films' ? 'chipsFilms' : 'chipsSeries';
     var searchId = kindKey === 'direct' ? 'rechDirect' : kindKey === 'films' ? 'rechFilms' : 'rechSeries';
     var container = $id(listId), moreBtn = $id(moreId), chips = $id(chipsId), search = $id(searchId);
+    var atv = kindKey === 'direct' && estAtv();
+    if (atv && state.directView === 'bouquets') state.directView = 'liste';   // les bouquets ont leur volet
     if (kindKey === 'direct') {
+      $id('directViewToggle').querySelector('[data-view="3d"]').classList.toggle('active', state.directView === '3d');
       var en3d = state.directView === '3d';
       $id('scene3d').style.display = en3d ? '' : 'none';
       container.style.display = en3d ? 'none' : '';
@@ -1274,6 +1343,28 @@
 
     if (kindKey === 'direct' && state.directView === 'bouquets') { renderBouquets(); return; }
 
+    // Deux volets : le volet des bouquets d'abord, qui choisit le bouquet à
+    // afficher si aucun ne l'est encore.
+    if (atv) {
+      var volet = renderPaneTv();
+      if (!state.activeCategory.direct) {
+        if (!container.querySelector('.squelette')) afficherSquelettes(container, 8);
+        volet.then(function () {
+          if (state.playlist !== pl || !isTabActive('direct')) return;
+          if (state.activeCategory.direct) renderKind('direct');
+          else { container.innerHTML = ''; container.appendChild(el('div', 'hint', 'Aucun bouquet.')); }
+        }, function (err) {
+          container.innerHTML = '';
+          container.appendChild(el('div', 'hint', 'Chargement impossible : ' + err.message));
+        });
+        return;
+      }
+      volet.catch(function () {});
+    }
+    // Sur la télé, la recherche porte sur toutes les chaînes, pas sur le seul
+    // bouquet affiché à côté.
+    var partout = atv && !!search.value.trim();
+
     if (pl.type === 'm3u') {
       var m3uKind = kindKey === 'direct' ? 'live' : kindKey === 'films' ? 'vod' : 'series';
       ensureM3uLoaded().then(function (data) {
@@ -1289,7 +1380,7 @@
         var onPickCat = function (g) { state.activeCategory[kindKey] = g; state.shown[kindKey] = PAGE_SIZE; renderKind(kindKey); };
         if (kindKey === 'direct') renderCategorySelect(chips, groups.map(function (g) { return { id: g, label: g }; }), kindKey, onPickCat);
         else renderChips(chips, groups.map(function (g) { return { id: g, label: g }; }), kindKey, onPickCat);
-        var cat = state.activeCategory[kindKey];
+        var cat = partout ? '' : state.activeCategory[kindKey];
         var q = search.value.trim().toLowerCase();
         if (kindKey === 'series') {
           var series = M3U.groupSeries(pool.filter(function (it) { return !cat || it.groupTitle === cat; }))
@@ -1325,13 +1416,17 @@
       var onPickCatXt = function (id) { state.activeCategory[kindKey] = id; state.shown[kindKey] = PAGE_SIZE; state.xtreamItems[kindKey] = null; renderKind(kindKey); };
       if (kindKey === 'direct') renderCategorySelect(chips, cats, kindKey, onPickCatXt);
       else renderChips(chips, cats, kindKey, onPickCatXt);
-      var catId = state.activeCategory[kindKey];
-      var load = state.xtreamItems[kindKey] ? Promise.resolve(state.xtreamItems[kindKey])
+      var catId = partout ? '' : state.activeCategory[kindKey];
+      // Réponse d'un bouquet quitté entre-temps : ignorée.
+      var rendu = renduXtream[kindKey] = (renduXtream[kindKey] || 0) + 1;
+      var enMemoire = !partout && !!state.xtreamItems[kindKey];
+      var load = enMemoire ? Promise.resolve(state.xtreamItems[kindKey])
         : (kindKey === 'direct' && !catId) ? ensureAllDirectItems()
         : ensureXtreamItems(kindKey, catId);
-      afficherSquelettes(container, state.shown[kindKey] > 12 ? 12 : 8);
+      if (!enMemoire) afficherSquelettes(container, state.shown[kindKey] > 12 ? 12 : 8);
       load.then(function (items) {
-        state.xtreamItems[kindKey] = items;
+        if (rendu !== renduXtream[kindKey]) return;
+        if (!partout) state.xtreamItems[kindKey] = items;
         var q = search.value.trim().toLowerCase();
         var filtered = items.filter(function (it) { return matchesSearch(it, q) && !isHiddenChannel(it.name); });
         if (kindKey === 'direct') filtered = excludeRadio(filtered);
@@ -1544,6 +1639,7 @@
     setZapList(items);
     render3d(items, opts);
     moreBtn.style.display = 'none';
+    focusListeTv();
     return true;
   }
 
@@ -1554,6 +1650,18 @@
   function openBouquet(g) {
     state.activeCategory.direct = g.id;
     state.shown.direct = PAGE_SIZE;
+    // Chaînes du bouquet précédent (Xtream) : sans cette remise à zéro, elles
+    // se réaffichaient à la place de celles du bouquet ouvert.
+    state.xtreamItems.direct = null;
+    if (estAtv()) {
+      var liste = $id('listeDirect');
+      liste.innerHTML = ''; liste._listeSig = null;
+      if ($id('rechDirect').value) { $id('rechDirect').value = ''; $id('rechDirect').dispatchEvent(new Event('input', { bubbles: true })); }
+      window.scrollTo(0, 0);
+      jetonListe = focusToken;
+      renderKind('direct');
+      return;
+    }
     state.directView = 'liste';
     Array.prototype.forEach.call(document.querySelectorAll('#directViewToggle .view-btn'), function (x) {
       x.classList.toggle('active', x.dataset.view === 'liste');
@@ -1561,6 +1669,76 @@
     renderKind('direct');
     scheduleStartFocus();
   }
+
+  // ---------- Android TV : bouquets à gauche, chaînes à droite ----------
+  function estAtv() { return document.documentElement.classList.contains('atv'); }
+  function bouquetActifTv() {
+    var v = $id('bouquetsTv');
+    var b = v && (v.querySelector('.bq-tv.actif') || v.querySelector('.bq-tv'));
+    return b && b.offsetParent ? b : null;
+  }
+  // Bouquet ouvert par OK : le focus passe à sa première chaîne dès qu'elle
+  // est là, sauf si l'utilisateur a bougé entre-temps.
+  var jetonListe = -1;
+  function focusListeTv() {
+    if (jetonListe !== focusToken) return;
+    jetonListe = -1;
+    var sc = $id('scene3d');
+    var c = sc.style.display !== 'none' ? sc : $id('listeDirect').querySelector('.carte[tabindex="0"], .carte-lock');
+    if (c) c.focus();
+  }
+  function renderPaneTv() {
+    var pl = state.playlist, volet = $id('bouquetsTv');
+    return chargerGroupes().then(function (groups) {
+      if (pl !== state.playlist) return;
+      var f = filtrerGroupes(groups, '');
+      var courant = String(state.activeCategory.direct || '');
+      if (!f.liste.some(function (g) { return String(g.id) === courant; })) {
+        // Bouquet ouvert ailleurs mais replié ici (autre pays) : on déplie.
+        if (courant && f.autres && groups.some(function (g) { return String(g.id) === courant; }) && !f.masques[courant]) {
+          state.bouquetsAllCountries = true;
+          f = filtrerGroupes(groups, '');
+        } else {
+          var premier = f.liste.filter(function (g) { return !bouquetVerrouille(g); })[0];
+          state.activeCategory.direct = premier ? premier.id : '';
+          state.xtreamItems.direct = null;
+          courant = String(state.activeCategory.direct);
+        }
+      }
+      var sig = JSON.stringify([pl.id, f.autres, f.liste.map(function (g) { return [g.id, g.label, g.count, bouquetVerrouille(g)]; })]);
+      if (volet._sig !== sig || !volet.children.length) {
+        var avaitFocus = volet.contains(document.activeElement);
+        volet._sig = sig;
+        volet.innerHTML = '';
+        f.liste.forEach(function (g) {
+          var b = el('div', 'bq-tv');
+          b.setAttribute('role', 'button');
+          b.dataset.bouquet = String(g.id);
+          b.appendChild(el('span', 'bq-tv-nom', (bouquetVerrouille(g) ? '🔒 ' : '') + g.label));
+          b.appendChild(el('span', 'bq-tv-nb', String(g.count)));
+          b.addEventListener('click', function () { ouvrirAvecPin(g); });
+          setLongPress(b, function () { menuBouquet(g); });
+          volet.appendChild(makeFocusable(b));
+        });
+        if (f.autres) {
+          var plus = el('div', 'bq-tv bq-tv-plus', '＋ ' + f.autres + ' autres bouquets');
+          plus.addEventListener('click', function () {
+            state.bouquetsAllCountries = true;
+            renderPaneTv().then(function () { var b = bouquetActifTv(); if (b) b.focus(); });
+          });
+          volet.appendChild(makeFocusable(plus));
+        }
+        if (avaitFocus) jetonAttendu = focusToken;
+      }
+      Array.prototype.forEach.call(volet.children, function (b) { b.classList.toggle('actif', b.dataset.bouquet === courant); });
+      focusSiLibre();
+    });
+  }
+  // Interface TV activée ou coupée (détection au démarrage, case des Réglages).
+  window.addEventListener('interfacetv', function () {
+    if (!estAtv() && state.directView === 'liste') state.directView = 'bouquets';
+    if (isTabActive('direct')) renderKind('direct');
+  });
 
   /* Appui long sur un bouquet : le masquer (il disparaît des listes, du
    * Guide et du zapping), ou le verrouiller par code PIN. Annulable dans
@@ -1605,12 +1783,28 @@
     document.body.appendChild(fond);
   }
 
-  function renderBouquetTiles(container, moreBtn, groups, q) {
+  function bouquetVerrouille(g) {
+    return !!groupesPerso().verrouilles[g.label.trim().toLowerCase()] && !!Store.getParentalPin();
+  }
+  function ouvrirAvecPin(g) {
+    var key = g.label.trim().toLowerCase();
+    if (bouquetVerrouille(g) && !state.unlockedAdult[key]) {
+      askPin('Code PIN pour « ' + g.label + ' »').then(function (ok) {
+        if (ok) { state.unlockedAdult[key] = true; openBouquet(g); }
+      });
+      return;
+    }
+    openBouquet(g);
+  }
+
+  // Bouquets à montrer : sans les masqués, et français seulement tant que
+  // les autres n'ont pas été demandés.
+  function filtrerGroupes(groups, q) {
     var perso = groupesPerso();
-    var nbMasques = 0;
+    var nbMasques = 0, masques = {};
     groups = groups.filter(function (g) {
       var masque = !!perso.masques[g.label.trim().toLowerCase()];
-      if (masque) nbMasques++;
+      if (masque) { nbMasques++; masques[g.id] = true; }
       return !masque;
     });
     var filtered = groups.filter(function (g) { return !q || g.label.toLowerCase().indexOf(q) !== -1; });
@@ -1622,27 +1816,26 @@
       var fr = filtered.filter(function (g) { return isFrenchBouquet(g.label); });
       if (fr.length) { hiddenOthers = filtered.length - fr.length; filtered = fr; }
     }
+    return { liste: filtered, autres: hiddenOthers, nbMasques: nbMasques, masques: masques };
+  }
+
+  function renderBouquetTiles(container, moreBtn, groups, q) {
+    var f = filtrerGroupes(groups, q);
+    var filtered = f.liste, hiddenOthers = f.autres, nbMasques = f.nbMasques;
     container.innerHTML = '';
     container._listeSig = null;   // vue Bouquets : la grille de renderList n'est plus en place
     if (!filtered.length) { container.appendChild(el('div', 'hint', 'Aucun résultat.')); moreBtn.style.display = 'none'; return; }
     filtered.forEach(function (g) {
       var item = { key: 'bouquet:' + g.id, kind: 'bouquet', name: g.label, logo: g.logo, icon: iconForBouquet(g.label),
         group: g.count + ' chaîne' + (g.count > 1 ? 's' : '') };
-      var verrouille = !!perso.verrouilles[g.label.trim().toLowerCase()] && !!Store.getParentalPin();
+      var verrouille = bouquetVerrouille(g);
       if (verrouille) item.group += ' · 🔒';
-      container.appendChild(card(item, {
-        onOpen: function () {
-          var key = g.label.trim().toLowerCase();
-          if (verrouille && !state.unlockedAdult[key]) {
-            askPin('Code PIN pour « ' + g.label + ' »').then(function (ok) {
-              if (ok) { state.unlockedAdult[key] = true; openBouquet(g); }
-            });
-            return;
-          }
-          openBouquet(g);
-        },
+      var tuile = card(item, {
+        onOpen: function () { ouvrirAvecPin(g); },
         onLongPress: function () { menuBouquet(g); }
-      }));
+      });
+      tuile.dataset.bouquet = String(g.id);
+      container.appendChild(tuile);
     });
     if (nbMasques) {
       container.appendChild(el('div', 'hint', '🙈 ' + nbMasques + ' bouquet(s) masqué(s) — Réglages → Infos → Code PIN pour les réafficher. Appui long sur un bouquet pour le masquer ou le verrouiller.'));
@@ -1654,10 +1847,18 @@
       moreBtn.textContent = 'Charger plus';
       moreBtn.style.display = 'none';
     }
+    // Retour depuis un bouquet : focus sur sa tuile, pas en haut de page.
+    if (state.bouquetRetour != null) {
+      var retour = String(state.bouquetRetour);
+      state.bouquetRetour = null;
+      var t = Array.prototype.filter.call(container.children, function (c) { return c.dataset.bouquet === retour; })[0];
+      if (t) t.focus();
+    }
+    focusSiLibre();
   }
 
   function renderBouquets() {
-    var pl = state.playlist;
+    if (estAtv()) { renderKind('direct'); return; }
     var container = $id('listeDirect'), moreBtn = $id('plusDirect'), chips = $id('chipsDirect'), search = $id('rechDirect');
     $id('scene3d').style.display = 'none';
     container.style.display = '';
@@ -1666,9 +1867,16 @@
     chips.style.display = 'none';
     container.innerHTML = ''; container.appendChild(el('div', 'hint', 'Chargement…'));
     var q = search.value.trim().toLowerCase();
+    chargerGroupes().then(function (groups) {
+      if (state.directView === 'bouquets') renderBouquetTiles(container, moreBtn, groups, q);
+    }).catch(function (err) { container.innerHTML = ''; container.appendChild(el('div', 'hint', 'Chargement impossible : ' + err.message)); });
+  }
 
+  // Bouquets de la playlist active : [{ id, label, count, logo }].
+  function chargerGroupes() {
+    var pl = state.playlist;
     if (pl.type === 'm3u') {
-      ensureM3uLoaded().then(function (data) {
+      return ensureM3uLoaded().then(function (data) {
         // Les lignes de separation du fournisseur sont comptees et affichees
         // comme des entrees ordinaires : c'est le comportement demande (elles
         // servent de reperes dans la liste, et le compte de la tuile doit
@@ -1681,11 +1889,10 @@
           byGroup[g].count++;
           if (!byGroup[g].logo && it.tvgLogo) byGroup[g].logo = it.tvgLogo;
         });
-        var groups = Object.keys(byGroup).sort(function (a, b) { return a.localeCompare(b); }).map(function (k) { return byGroup[k]; });
-        renderBouquetTiles(container, moreBtn, groups, q);
-      }).catch(function (err) { container.innerHTML = ''; container.appendChild(el('div', 'hint', 'Impossible de charger la playlist : ' + err.message)); });
+        return Object.keys(byGroup).sort(function (a, b) { return a.localeCompare(b); }).map(function (k) { return byGroup[k]; });
+      });
     } else {
-      Promise.all([ensureXtreamCats('direct'), ensureAllDirectItems()]).then(function (r) {
+      return Promise.all([ensureXtreamCats('direct'), ensureAllDirectItems()]).then(function (r) {
         // Meme regle que la branche M3U ci-dessus : les separateurs comptent
         // comme des entrees, et le logo de la tuile reste celui de la premiere
         // entree du bouquet (souvent le drapeau du pays, porte par le
@@ -1698,11 +1905,10 @@
           countByLabel[g] = (countByLabel[g] || 0) + 1;
           if (!logoByLabel[g] && it.logo) logoByLabel[g] = it.logo;
         });
-        var groups = cats.map(function (c) {
+        return cats.map(function (c) {
           return { id: c.id, label: c.label, count: countByLabel[c.label] || 0, logo: logoByLabel[c.label] || null };
         });
-        renderBouquetTiles(container, moreBtn, groups, q);
-      }).catch(function (err) { container.innerHTML = ''; container.appendChild(el('div', 'hint', 'Connexion au serveur impossible : ' + err.message)); });
+      });
     }
   }
 
@@ -1797,16 +2003,16 @@
   }
 
   $id('plusDirect').addEventListener('click', function () {
-    if (state.directView === 'bouquets') state.bouquetsAllCountries = true;
+    if (state.directView === 'bouquets') { state.bouquetsAllCountries = true; scheduleStartFocus(); }
     else state.shown.direct += PAGE_SIZE;
     renderKind('direct');
   });
   $id('plusFilms').addEventListener('click', function () { state.shown.films += PAGE_SIZE; renderKind('films'); });
   $id('plusSeries').addEventListener('click', function () { state.shown.series += PAGE_SIZE; renderKind('series'); });
 
-  function switchDirectView(view) {
+  function switchDirectView(view, garderTous) {
     state.directView = view;
-    if (view === 'bouquets') state.bouquetsAllCountries = false;
+    if (view === 'bouquets') state.bouquetsAllCountries = !!garderTous;
     Array.prototype.forEach.call(document.querySelectorAll('#directViewToggle .view-btn'), function (x) { x.classList.toggle('active', x.dataset.view === view); });
     renderKind('direct');
     if (view === '3d') {
@@ -1816,7 +2022,10 @@
   }
   $id('directViewToggle').addEventListener('click', function (e) {
     var b = e.target.closest('.view-btn');
-    if (!b || b.classList.contains('active')) return;
+    if (!b) return;
+    // Télé : seul le bouton Immersion reste, il sert donc d'interrupteur.
+    if (estAtv() && b.dataset.view === '3d' && state.directView === '3d') { switchDirectView('liste'); return; }
+    if (b.classList.contains('active')) return;
     switchDirectView(b.dataset.view);
   });
 
@@ -2010,7 +2219,7 @@
       // Position de défilement d'avant : « Charger plus » ajoute des lignes en
       // bas, et la remise à zéro systématique qui suivait ramenait la vue en
       // haut — le bouton paraissait ne rien faire.
-      var defilementAvant = wrap.scrollTop;
+      var defilementAvant = wrap.scrollTop, gaucheAvant = wrap.scrollLeft;
       // Ligne qui avait le focus : la grille est entièrement reconstruite, donc
       // sans ça la télécommande repart en haut à chaque chargement de la suite
       // — c'est ce qui donnait l'impression de ne pas pouvoir descendre.
@@ -2138,6 +2347,7 @@
             block.style.left = ((s - dayStart) / 60000 * PX_PER_MIN) + 'px';
             block.style.width = Math.max(28, (e - s) / 60000 * PX_PER_MIN) + 'px';
             block.title = p.titre || '';
+            block.dataset.guideRow = String(position);
             // Un clic sur une émission ne lance plus directement la chaîne :
             // il ouvre le choix regarder / enregistrer maintenant / programmer.
             // Le petit ⏺ posé dans le bloc était invisible sur une télé et
@@ -2168,16 +2378,19 @@
       // ajoutée : en restant à la même position, la liste s'allongeait sous
       // l'écran et le bouton avait l'air de ne rien faire.
       var cible = guideFocusRow != null
-        ? wrap.querySelector('[data-guide-row="' + guideFocusRow + '"]')
-        : (focusAvant != null ? wrap.querySelector('[data-guide-row="' + focusAvant + '"]') : null);
+        ? wrap.querySelector('.guide-chan[data-guide-row="' + guideFocusRow + '"]')
+        : (focusAvant != null ? wrap.querySelector('.guide-chan[data-guide-row="' + focusAvant + '"]') : null);
+      var versSuite = guideFocusRow != null;
       guideFocusRow = null;
+      if (!resetScroll) wrap.scrollLeft = gaucheAvant;
       if (!resetScroll && cible) {
-        if (cible.scrollIntoView) cible.scrollIntoView({ block: 'start' });
+        if (cible.scrollIntoView) cible.scrollIntoView({ block: versSuite ? 'start' : 'nearest', inline: 'nearest' });
         if (cible.focus) cible.focus({ preventScroll: true });
       }
       if (resetScroll) {
         wrap.scrollLeft = state.guideDayOffset === 0 ? Math.max(0, (now - dayStart) / 60000 * PX_PER_MIN - 80) : 0;
       }
+      focusSiLibre();
     }).catch(function (err) {
       wrap.innerHTML = '';
       hintEl.innerHTML = '';
@@ -2286,6 +2499,7 @@
           });
           body.appendChild(sec.det);
         });
+        focusSiLibre();
       }).catch(function (err) { body.innerHTML = ''; body.appendChild(el('div', 'hint', 'Erreur : ' + err.message)); });
     });
   }
@@ -2305,7 +2519,7 @@
     det.innerHTML = '';
     var back = el('button', 'ghost', '← Séries');
     back.style.marginBottom = '10px';
-    back.addEventListener('click', function () { det.style.display = 'none'; $id('seriesRacine').style.display = ''; });
+    back.addEventListener('click', function () { det.style.display = 'none'; $id('seriesRacine').style.display = ''; rendreFocus('seriesRacine'); });
     det.appendChild(back);
     var head = el('div', 'card');
     head.appendChild(el('h2', null, nom));
@@ -2313,6 +2527,7 @@
     var body = el('div');
     det.appendChild(body);
     fill(body);
+    scheduleStartFocus();
   }
 
   // ---------- détail d'un film ----------
@@ -2323,7 +2538,7 @@
     det.innerHTML = '';
     var back = el('button', 'ghost', '← Films');
     back.style.marginBottom = '10px';
-    back.addEventListener('click', function () { det.style.display = 'none'; $id('filmsRacine').style.display = ''; });
+    back.addEventListener('click', function () { det.style.display = 'none'; $id('filmsRacine').style.display = ''; rendreFocus('filmsRacine'); });
     det.appendChild(back);
     fill(det);
   }
@@ -2371,6 +2586,7 @@
 
     wrap.appendChild(col);
     container.appendChild(wrap);
+    focusSiLibre();
   }
 
   // Complète (sans jamais écraser) ce que le fournisseur IPTV a déjà donné :

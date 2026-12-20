@@ -42,6 +42,12 @@
     info().then(function (i) { if (i && !i.tv) cb(); });
   }
 
+  // Appareil Android TV / Google TV / Fire TV (réponse du système, voir
+  // TvLink.isTv dans ci/patch_tv_link.py) — jamais appelé ailleurs.
+  function whenTv(cb) {
+    info().then(function (i) { if (i && i.tv) cb(); });
+  }
+
   function el(tag, cls, text) {
     var e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -369,6 +375,6 @@
 
   initReception();
 
-  global.TvLinkUI = { whenSender: whenSender, choisir: choisir, envoyerConfig: envoyerConfig, onConfig: onConfig,
+  global.TvLinkUI = { whenTv: whenTv, whenSender: whenSender, choisir: choisir, envoyerConfig: envoyerConfig, onConfig: onConfig,
     telecommande: telecommande, saisieQr: saisieQr, fermerQr: fermerQr, qrOuvert: function () { return !!fenetreQr; }, whenReceiver: whenReceiver, parseAdresse: parseAdresse };
 })(window);

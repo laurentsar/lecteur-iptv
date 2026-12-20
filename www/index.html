@@ -61,6 +61,8 @@
     <button class="tab" data-tab="guide"><span class="tab-ic">🗓️</span><span class="tab-lb">Guide</span></button>
     <button class="tab" data-tab="films"><span class="tab-ic">🎬</span><span class="tab-lb">Films</span></button>
     <button class="tab" data-tab="series"><span class="tab-ic">🎞️</span><span class="tab-lb">Séries</span></button>
+    <!-- Android TV seulement (menu vertical) : Radio, YouTube et Jeux s'y replient. -->
+    <button class="tab tab-plus" id="tabPlus" aria-expanded="false"><span class="tab-ic">➕</span><span class="tab-lb">Plus</span></button>
     <button class="tab" data-tab="radio"><span class="tab-ic">📻</span><span class="tab-lb">Radio</span></button>
     <button class="tab" data-tab="youtube"><span class="tab-ic">▶️</span><span class="tab-lb">YouTube</span></button>
     <button class="tab" data-tab="jeux"><span class="tab-ic">🎮</span><span class="tab-lb">Jeux</span></button>
@@ -80,6 +82,8 @@
 
     <!-- ================= EN DIRECT ================= -->
     <section class="panel" id="tab-direct">
+      <!-- Android TV : bouquets à gauche, chaînes à droite (renderPaneTv dans app.js). -->
+      <div id="bouquetsTv" class="bouquets-tv"></div>
       <div class="card toolbar">
         <input type="search" id="rechDirect" placeholder="Rechercher une chaîne…" />
         <div class="view-toggle" id="directViewToggle">
@@ -232,7 +236,7 @@
         <div class="accordion-body">
           <div class="card">
             <h2>Affichage TV</h2>
-            <p class="hint">Agrandit les textes et cibles du curseur pour une lecture à plusieurs mètres (télé, boîtier). À activer soi-même : l'app ne peut pas détecter un téléviseur de façon fiable.</p>
+            <p class="hint">Agrandit les textes et cibles du curseur pour une lecture à plusieurs mètres (télé, boîtier). Activé tout seul sur Android TV, avec le menu à gauche ; à cocher soi-même ailleurs.</p>
             <label style="display:flex; align-items:center; gap:8px; margin-top:8px"><input type="checkbox" id="optModeTv" /> Grands caractères (mode TV)</label>
           </div>
           <div class="card">
@@ -515,7 +519,7 @@
   </div>
 
   <script>
-    window.APP_VERSION = '3.19';
+    window.APP_VERSION = '3.21';
     window.UPDATE_REPO = 'laurentsar/lecteur-iptv';
     // Adresse de la version web, utilisée par la passerelle VR de l'APK :
     // le relief exige WebXR, que seule la PWA obtient (voir setupPontVr dans

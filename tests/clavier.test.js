@@ -157,7 +157,8 @@ console.log('\n— Fenêtre de confirmation : le focus y entre et y reste —');
   await new Promise(r => setTimeout(r, 10));
   verifie('fenêtre cachée : focus inchangé', doc.activeElement === derriere);
   modale.style.display = 'flex';
-  await new Promise(r => setTimeout(r, 10));
+  // Attend la condition (500 ms au plus) : 10 ms fixes échouaient sur une machine chargée.
+  for (let i = 0; i < 50 && !modale.contains(doc.activeElement); i++) await new Promise(r => setTimeout(r, 10));
   verifie('fenêtre affichée : focus dedans', modale.contains(doc.activeElement), doc.activeElement && doc.activeElement.id);
   derriere.focus();
   doc.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));

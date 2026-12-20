@@ -280,6 +280,84 @@
     el.focus({ preventScroll: true });
   }
 
+  // ---------- zones de l'écran ----------
+  function surTele() { return document.documentElement.classList.contains('atv'); }
+  function dans(el, sel) { return !!(el && el.closest && el.closest(sel)); }
+  function premierDe(sel) {
+    var n = document.querySelectorAll(sel);
+    for (var i = 0; i < n.length; i++) if (estNavigable(n[i])) return n[i];
+    return null;
+  }
+  function valide(el) { return !!(el && el.isConnected && estNavigable(el)); }
+
+  // Dernier élément visé hors du menu, et dernière chaîne : on y revient en
+  // ressortant du menu ou du volet des bouquets.
+  var dernierContenu = null, derniereChaine = null;
+
+  /* Guide : chaque ligne a sa chaîne (colonne figée) et ses émissions, dont
+   * une partie est glissée SOUS cette colonne — la géométrie seule s'y perd
+   * et envoyait la flèche droite dans la barre d'onglets. De la chaîne, on va
+   * à l'émission en cours ; de l'émission en cours, on revient à la chaîne. */
+  function cibleGuide(ae, direction) {
+    if (direction === 'right' && ae.classList.contains('guide-chan')) {
+      var ligne = ae.nextElementSibling;
+      return ligne && (ligne.querySelector('.guide-prog.now') || ligne.querySelector('.guide-prog'));
+    }
+    if (direction === 'left' && ae.classList.contains('guide-prog') && ae.classList.contains('now')) {
+      return ae.parentNode.previousElementSibling;
+    }
+    // Haut/bas d'une émission : celle de la ligne voisine qui occupe le plus
+    // la même tranche horaire (deux émissions qui se suivent se touchent, la
+    // position seule prenait parfois la précédente).
+    if ((direction === 'up' || direction === 'down') && ae.classList.contains('guide-prog')) {
+      // Ordre dans la grille : chaîne, émissions, chaîne, émissions…
+      var pas = direction === 'up' ? 'previousElementSibling' : 'nextElementSibling';
+      var voisine = ae.parentNode[pas] && ae.parentNode[pas][pas];
+      if (!voisine || !voisine.classList.contains('guide-timeline')) return null;
+      var r = ae.getBoundingClientRect(), mieux = null, max = 0;
+      Array.prototype.forEach.call(voisine.querySelectorAll('.guide-prog'), function (p) {
+        var c = p.getBoundingClientRect();
+        var commun = Math.min(r.right, c.right) - Math.max(r.left, c.left);
+        if (commun > max) { max = commun; mieux = p; }
+      });
+      return mieux || voisine.previousElementSibling;
+    }
+    return null;
+  }
+
+  /* Interface Android TV : menu à gauche, volet des bouquets, contenu. Haut et
+   * bas restent dans la zone ; gauche et droite passent de l'une à l'autre.
+   * Renvoie { cible } (aller là), { liste } (choisir par position dans cette
+   * liste) ou { rien } (bord de l'écran). */
+  function zonesTele(ae, direction, liste) {
+    var vertical = direction === 'up' || direction === 'down';
+    function filtre(sel, garder) { return liste.filter(function (el) { return dans(el, sel) === garder; }); }
+    var chaines = '#tab-direct .scene3d, #tab-direct .carte, #tab-direct .carte-lock';
+    if (dans(ae, '#tabs')) {
+      if (vertical) return { liste: filtre('#tabs', true) };
+      if (direction === 'left') return { rien: true };
+      var entree = valide(dernierContenu) ? dernierContenu : (global.AppNav && global.AppNav.premier && global.AppNav.premier());
+      return { cible: entree || filtre('#tabs', false)[0] };
+    }
+    if (dans(ae, '#bouquetsTv')) {
+      if (vertical) return { liste: filtre('#bouquetsTv', true) };
+      if (direction === 'left') return { cible: premierDe('.tab.active') };
+      return { cible: valide(derniereChaine) ? derniereChaine : (premierDe(chaines) || premierDe('#tab-direct .toolbar button, #tab-direct .toolbar input')) };
+    }
+    liste = filtre('#tabs, #bouquetsTv', false);
+    if (vertical) return { liste: liste };
+    // De côté, seulement sur la même rangée : sinon la flèche sautait en
+    // diagonale vers un bouton du haut de page.
+    var r = ae.getBoundingClientRect();
+    liste = liste.filter(function (el) {
+      var c = el.getBoundingClientRect();
+      return ecart(r.top, r.bottom, c.top, c.bottom) === 0 && score(r, c, direction) !== null;
+    });
+    if (liste.length) return { liste: liste };
+    if (direction === 'left') return { cible: premierDe('#bouquetsTv .bq-tv.actif') || premierDe('#bouquetsTv .bq-tv') || premierDe('.tab.active') };
+    return { rien: true };
+  }
+
   function onKeydown(e) {
     var direction = KEY_TO_DIR[e.key];
     if (!direction) return;
@@ -318,8 +396,34 @@
 
     var fromRect = ae.getBoundingClientRect();
     var liste = candidats(ae);
+    var ongletsEnDernier = [];
+    if (!fen) {
+      var cible = cibleGuide(ae, direction);
+      if (!cible && surTele()) {
+        var z = zonesTele(ae, direction, liste);
+        if (z.rien) { e.preventDefault(); return; }
+        cible = z.cible;
+        if (z.liste) liste = z.liste;
+      } else if (!cible && !dans(ae, '#tabs')) {
+        // Barre d'onglets fixée en bas, par-dessus la liste : la carte voisine
+        // passe dessous, et l'onglet paraissait « plus proche » qu'elle. On
+        // n'y va qu'en fin de page, vers le bas.
+        ongletsEnDernier = direction === 'down' ? liste.filter(function (el) { return dans(el, '#tabs'); }) : [];
+        liste = liste.filter(function (el) { return !dans(el, '#tabs'); });
+      }
+      if (cible) {
+        e.preventDefault();
+        focusSansClavier(cible);
+        if (cible.scrollIntoView) cible.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        return;
+      }
+    }
     var rects = liste.map(function (el) { return el.getBoundingClientRect(); });
     var ordre = rankCandidates(fromRect, rects, direction);
+    if (!ordre.length && ongletsEnDernier.length) {
+      liste = ongletsEnDernier;
+      ordre = rankCandidates(fromRect, liste.map(function (el) { return el.getBoundingClientRect(); }), direction);
+    }
     if (!ordre.length) return; // rien dans cette direction : laisser le comportement par défaut
 
     e.preventDefault();
@@ -327,10 +431,10 @@
     // juge inerte) : on vérifie qu'il a VRAIMENT pris, sinon on passe au
     // suivant, plutôt que de laisser la télécommande figée.
     for (var k = 0; k < ordre.length; k++) {
-      var cible = liste[ordre[k]];
-      focusSansClavier(cible);
-      if (document.activeElement === cible) {
-        if (cible.scrollIntoView) cible.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      var choix = liste[ordre[k]];
+      focusSansClavier(choix);
+      if (document.activeElement === choix) {
+        if (choix.scrollIntoView) choix.scrollIntoView({ block: 'nearest', inline: 'nearest' });
         return;
       }
     }
@@ -466,6 +570,11 @@
     document.addEventListener('focusin', function (e) {
       if (e.target && e.target.removeAttribute) e.target.removeAttribute('data-clav-saisi');
     }, true);
+    document.addEventListener('focusin', function (e) {
+      var t = e.target;
+      if (dans(t, 'main')) dernierContenu = t;
+      if (dans(t, '#listeDirect, #scene3d')) derniereChaine = t;
+    });
     document.addEventListener('keydown', onKeydown);
     document.addEventListener('keydown', surEntree);
 
