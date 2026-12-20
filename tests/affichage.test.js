@@ -12,6 +12,8 @@ est('iPad', f('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari', 820, 118
 est('Mac', f('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari', 1440, 900, false, -1), 'telephone');
 est('téléphone couché', f('Mozilla/5.0 (Linux; Android 13; 2201117TY) Chrome/138 Mobile', 873, 393), 'telephone');
 est('Android TV', f('Mozilla/5.0 (Linux; Android 10; Freebox Player POP) Chrome/159', 960, 540, true), 'tv');
+est('clé Fire TV, APK', f('Mozilla/5.0 (Linux; Android 11; AFTKM Build/RS8) Chrome/138', 960, 540, true), 'tv');
+est('TV Samsung', f('Mozilla/5.0 (SMART-TV; LINUX; Tizen 7.0) AppleWebKit/537.36 TV Safari', 1920, 1080), 'tv');
 est('PC Windows tactile', f('Mozilla/5.0 (Windows NT 10.0) Chrome/138', 1920, 1080), 'telephone');
 console.log(`\n=== ${ok} réussis, ${ko} échoués ===`);
 process.exit(ko ? 1 : 0);

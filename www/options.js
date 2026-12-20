@@ -22,7 +22,7 @@
   function appareil(nav, ecran, androidTv) {
     var ua = nav.userAgent || '';
     if (/\bQuest\b|Oculus|\bPico\b/i.test(ua)) return 'casque';
-    if (androidTv) return 'tv';
+    if (androidTv || /Tizen|SMART-TV/i.test(ua)) return 'tv';
     var mobile = /Android|iPad/.test(ua) || (/Macintosh/.test(ua) && nav.maxTouchPoints > 1);
     return mobile && Math.min(ecran.width, ecran.height) >= 600 ? 'tablette' : 'telephone';
   }

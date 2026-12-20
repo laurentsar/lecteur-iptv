@@ -73,6 +73,9 @@ public class NativePlayerPlugin extends Plugin {
     // favoris, pour que la barre native propose exactement les mêmes choix.
     static List<NativePlayerActivity.Channel> versions = new ArrayList<>();
     static Set<String> favorites = new HashSet<>();
+    // Arrêt automatique (horloge elapsedRealtime, 0 = aucun) : gardé ici pour
+    // survivre à la fermeture et à la réouverture de l'écran de lecture.
+    static long sommeilA = 0;
 
     private static NativePlayerPlugin instance;
 
@@ -139,6 +142,7 @@ public class NativePlayerPlugin extends Plugin {
     public void setInfo(PluginCall call) {
         final String text = call.getString("text", "");
         final boolean revoir = call.getBoolean("revoir", false);
+        final long finMs = call.getLong("finMs", 0L);
         final NativePlayerActivity activity = NativePlayerActivity.current();
         if (activity != null) {
             activity.runOnUiThread(new Runnable() {
@@ -146,6 +150,7 @@ public class NativePlayerPlugin extends Plugin {
                 public void run() {
                     activity.setProgramInfo(text);
                     activity.setRevoirPossible(revoir);
+                    activity.finEmissionMs = finMs;
                 }
             });
         }
@@ -911,6 +916,223 @@ public class NativePlayerActivity extends AppCompatActivity {
         return getSharedPreferences("player", MODE_PRIVATE).getBoolean("audioCompat", false);
     }
 
+    // ---------- Volume égal et décalage du son (menu ⚙️) ----------
+    private static final int DECALAGE_MAX_MS = 1000;
+    private static final int DECALAGE_PAS_MS = 50;
+    private SonDecale sonDecale;
+
+    private boolean volumeEgal() {
+        return getSharedPreferences("player", MODE_PRIVATE).getBoolean("volumeEgal", false);
+    }
+
+    private void setVolumeEgal(boolean on) {
+        getSharedPreferences("player", MODE_PRIVATE).edit().putBoolean("volumeEgal", on).apply();
+        reconstruireLecteur();
+        Toast.makeText(this, on ? "Volume égal entre les chaînes activé" : "Volume d'origine", Toast.LENGTH_LONG).show();
+    }
+
+    // Réglage de la chaîne (par son nom : les adresses changent et portent les
+    // identifiants), sinon celui de toutes les chaînes.
+    private android.content.SharedPreferences decalages() {
+        return getSharedPreferences("decalages", MODE_PRIVATE);
+    }
+
+    private int decalageSon() {
+        return decalages().getInt("c:" + mediaTitle, decalages().getInt("toutes", 0));
+    }
+
+    private static String texteDecalage(int ms) {
+        return ms == 0 ? "aucun" : "son " + (ms < 0 ? "avancé" : "retardé") + " de " + Math.abs(ms) + " ms";
+    }
+
+    private void regleDecalage(int ms, boolean toutes) {
+        ms = Math.max(-DECALAGE_MAX_MS, Math.min(DECALAGE_MAX_MS, ms));
+        android.content.SharedPreferences.Editor e = decalages().edit();
+        if (toutes) {
+            e.clear().putInt("toutes", ms);
+        } else {
+            e.putInt("c:" + mediaTitle, ms);
+        }
+        e.apply();
+        if (sonDecale != null) {
+            sonDecale.regler(ms);
+        }
+    }
+
+    private android.widget.Button boutonDecalage(android.view.ViewGroup rangee, String texte, final Runnable action) {
+        android.widget.Button b = new android.widget.Button(this);
+        b.setText(texte);
+        b.setAllCaps(false);
+        b.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                action.run();
+            }
+        });
+        rangee.addView(b, new android.widget.LinearLayout.LayoutParams(0,
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        return b;
+    }
+
+    // En bas de l'écran, sans voile : il faut voir les lèvres pour régler.
+    private void montrerDecalage() {
+        int marge = Math.round(16 * getResources().getDisplayMetrics().density);
+        android.widget.LinearLayout colonne = new android.widget.LinearLayout(this);
+        colonne.setOrientation(android.widget.LinearLayout.VERTICAL);
+        colonne.setPadding(marge, marge / 2, marge, 0);
+        final TextView valeur = new TextView(this);
+        valeur.setTextSize(18);
+        valeur.setGravity(android.view.Gravity.CENTER);
+        colonne.addView(valeur);
+        final Runnable montrer = new Runnable() {
+            @Override
+            public void run() {
+                valeur.setText("Décalage : " + texteDecalage(decalageSon()));
+            }
+        };
+        android.widget.LinearLayout haut = new android.widget.LinearLayout(this);
+        android.widget.LinearLayout bas = new android.widget.LinearLayout(this);
+        colonne.addView(haut);
+        colonne.addView(bas);
+        final android.widget.Button premier = boutonDecalage(haut, "◀ Avancer le son", new Runnable() {
+            @Override
+            public void run() {
+                regleDecalage(decalageSon() - DECALAGE_PAS_MS, false);
+                montrer.run();
+            }
+        });
+        boutonDecalage(haut, "Retarder le son ▶", new Runnable() {
+            @Override
+            public void run() {
+                regleDecalage(decalageSon() + DECALAGE_PAS_MS, false);
+                montrer.run();
+            }
+        });
+        boutonDecalage(bas, "Remettre à zéro", new Runnable() {
+            @Override
+            public void run() {
+                regleDecalage(0, false);
+                montrer.run();
+            }
+        });
+        boutonDecalage(bas, "Garder pour toutes les chaînes", new Runnable() {
+            @Override
+            public void run() {
+                regleDecalage(decalageSon(), true);
+                Toast.makeText(NativePlayerActivity.this, "Décalage appliqué à toutes les chaînes", Toast.LENGTH_SHORT).show();
+            }
+        });
+        montrer.run();
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(colonne).setPositiveButton("Fermer", null).create();
+        trackDialog(dialog);
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            dialog.getWindow().setGravity(android.view.Gravity.BOTTOM);
+        }
+        dialog.show();
+        premier.requestFocus();
+        hideChrome();
+    }
+
+    // ---------- Arrêt automatique (menu ⚙️) ----------
+    private static final long MINUTE_MS = 60000;
+    volatile long finEmissionMs = 0;
+    private boolean sommeilAverti = false;
+    private boolean messageSommeil = false;
+    private final Runnable sommeilRunnable = new Runnable() {
+        @Override
+        public void run() {
+            verifierSommeil();
+        }
+    };
+
+    private static long sommeilReste() {
+        return NativePlayerPlugin.sommeilA == 0 ? 0
+                : NativePlayerPlugin.sommeilA - android.os.SystemClock.elapsedRealtime();
+    }
+
+    private void programmerSommeil(long dansMs) {
+        NativePlayerPlugin.sommeilA = dansMs <= 0 ? 0 : android.os.SystemClock.elapsedRealtime() + dansMs;
+        sommeilAverti = false;
+        if (messageSommeil) {
+            fermerRappel();
+        }
+        verifierSommeil();
+        Toast.makeText(this, dansMs <= 0 ? "Arrêt automatique annulé"
+                : "Arrêt automatique à " + heureCourte(System.currentTimeMillis() + dansMs), Toast.LENGTH_LONG).show();
+    }
+
+    private static String heureCourte(long ms) {
+        return new java.text.SimpleDateFormat("HH:mm", java.util.Locale.FRANCE).format(new java.util.Date(ms));
+    }
+
+    private void verifierSommeil() {
+        uiHandler.removeCallbacks(sommeilRunnable);
+        if (NativePlayerPlugin.sommeilA == 0) {
+            return;
+        }
+        long reste = sommeilReste();
+        if (reste <= 0) {
+            arreterPourSommeil();
+            return;
+        }
+        // Un rappel d'émission à l'écran passe d'abord : avertir au tour suivant.
+        if (reste <= MINUTE_MS && !sommeilAverti && visible && !isInPip() && rappelUrl == null) {
+            sommeilAverti = true;
+            afficherMessage("🌙 Arrêt dans une minute\\n"
+                    + (surTelevision() ? "OK pour continuer 30 min    Retour pour ignorer" : "Toucher pour continuer 30 min"), reste);
+            messageSommeil = true;
+        }
+        uiHandler.postDelayed(sommeilRunnable, Math.max(200, Math.min(reste, 5000)));
+    }
+
+    private void arreterPourSommeil() {
+        NativePlayerPlugin.sommeilA = 0;
+        fermerRappel();
+        if (fondSonoreActif) {
+            fondSonoreActif = false;
+            try {
+                Intent stop = new Intent(this, RadioPlaybackService.class);
+                stop.setAction(RadioPlaybackService.ACTION_STOP);
+                startService(stop);
+            } catch (Exception e) {
+                // déjà arrêté
+            }
+        }
+        if (castPlayer != null && playerView.getPlayer() == castPlayer) {
+            castPlayer.setPlayWhenReady(false);
+        }
+        finish();
+    }
+
+    private void choisirSommeil() {
+        final List<String> labels = new ArrayList<>();
+        final List<Long> durees = new ArrayList<>();
+        for (int min : new int[] {30, 60, 90, 120}) {
+            labels.add("Dans " + min + " minutes");
+            durees.add(min * MINUTE_MS);
+        }
+        // Deux minutes de marge : le guide n'est pas à la seconde près.
+        long fin = finEmissionMs + 2 * MINUTE_MS - System.currentTimeMillis();
+        if (isLive && finEmissionMs > 0 && fin > 2 * MINUTE_MS) {
+            labels.add(0, "À la fin de l'émission (" + heureCourte(finEmissionMs) + ")");
+            durees.add(0, fin);
+        }
+        if (NativePlayerPlugin.sommeilA != 0) {
+            labels.add("Annuler l'arrêt automatique");
+            durees.add(0L);
+        }
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Arrêt automatique")
+                .setItems(labels.toArray(new String[0]), new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        programmerSommeil(durees.get(which));
+                    }
+                }).create();
+        trackDialog(dialog);
+        dialog.show();
+    }
+
     private static final int DEPART_HLS_MS = 1500;
     private static final int DEPART_TS_MS = 2500;
     private static final int APRES_GEL_MS = 6000;
@@ -925,21 +1147,38 @@ public class NativePlayerActivity extends AppCompatActivity {
 
     private ExoPlayer buildLocalPlayer() {
         boolean compat = audioCompat();
-        DefaultRenderersFactory renderersFactory = compat
-                ? new DefaultRenderersFactory(this) {
-                    @Override
-                    protected androidx.media3.exoplayer.audio.AudioSink buildAudioSink(
-                            android.content.Context context, boolean enableFloatOutput,
-                            boolean enableAudioTrackPlaybackParams) {
-                        return new androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
-                                .setAudioCapabilities(
-                                        androidx.media3.exoplayer.audio.AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
-                                .setEnableFloatOutput(enableFloatOutput)
-                                .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                                .build();
+        final boolean egal = volumeEgal();
+        // Volume égal : comme en mode compatible, le son doit être décodé ici ;
+        // un Dolby envoyé tel quel à la TV ne peut pas être mesuré ni corrigé.
+        final boolean pcm = compat || egal;
+        DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(this) {
+            @Override
+            protected androidx.media3.exoplayer.audio.AudioSink buildAudioSink(
+                    android.content.Context context, boolean enableFloatOutput,
+                    boolean enableAudioTrackPlaybackParams) {
+                androidx.media3.exoplayer.audio.AudioSink sortie;
+                if (pcm) {
+                    androidx.media3.exoplayer.audio.DefaultAudioSink.Builder b =
+                            new androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+                                    .setAudioCapabilities(
+                                            androidx.media3.exoplayer.audio.AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
+                                    .setEnableFloatOutput(enableFloatOutput)
+                                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams);
+                    if (egal) {
+                        b.setAudioProcessors(new androidx.media3.common.audio.AudioProcessor[] {new SonEgal()});
                     }
+                    sortie = b.build();
+                } else {
+                    sortie = super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams);
                 }
-                : new DefaultRenderersFactory(this);
+                if (sortie == null) {
+                    return null;
+                }
+                sonDecale = new SonDecale(sortie);
+                sonDecale.regler(decalageSon());
+                return sonDecale;
+            }
+        };
         // Décodeur matériel qui échoue à s'initialiser : essayer le suivant
         // (logiciel) plutôt que d'abandonner la lecture.
         renderersFactory.setEnableDecoderFallback(true);
@@ -1282,9 +1521,7 @@ public class NativePlayerActivity extends AppCompatActivity {
         }
     }
 
-    // Reconstruit le lecteur local avec le nouveau mode, sur la même chaîne.
-    private void setAudioCompat(boolean on, boolean auto) {
-        getSharedPreferences("player", MODE_PRIVATE).edit().putBoolean("audioCompat", on).apply();
+    private void reconstruireLecteur() {
         arreterDiffere();
         ExoPlayer ancien = localPlayer;
         boolean actif = playerView.getPlayer() == ancien;
@@ -1293,6 +1530,12 @@ public class NativePlayerActivity extends AppCompatActivity {
             switchPlayer(localPlayer);
         }
         ancien.release();
+    }
+
+    // Reconstruit le lecteur local avec le nouveau mode, sur la même chaîne.
+    private void setAudioCompat(boolean on, boolean auto) {
+        getSharedPreferences("player", MODE_PRIVATE).edit().putBoolean("audioCompat", on).apply();
+        reconstruireLecteur();
         Toast.makeText(this, on
                 ? (auto ? "Pas de son détecté : décodage du son par l'appli activé" : "Mode audio compatible activé")
                 : "Mode audio normal", Toast.LENGTH_LONG).show();
@@ -1754,6 +1997,10 @@ public class NativePlayerActivity extends AppCompatActivity {
         }
 
         switchPlayer(castPlayer != null && castPlayer.isCastSessionAvailable() ? castPlayer : localPlayer);
+        if (sommeilReste() <= 0) {
+            NativePlayerPlugin.sommeilA = 0;   // échu pendant que rien ne jouait
+        }
+        verifierSommeil();
         applyFocusEffect(homeBtn, listBtn, recordBtn, tracksBtn, pipBtn, closeBtn, castBtn);
         scheduleHideChrome();
         if (!isLive) {
@@ -2061,6 +2308,7 @@ public class NativePlayerActivity extends AppCompatActivity {
 
     private void fermerRappel() {
         rappelUrl = null;
+        messageSommeil = false;
         uiHandler.removeCallbacks(finRappel);
         if (rappelView != null) {
             rappelView.setVisibility(View.GONE);
@@ -2069,13 +2317,20 @@ public class NativePlayerActivity extends AppCompatActivity {
 
     /** Faux si l'écran n'est pas visible : le rappel n'aurait été vu de personne. */
     boolean montrerRappel(String titre, String chaine, String url) {
-        if (!visible || isFinishing() || isInPip() || url.isEmpty()) {
+        if (!visible || isFinishing() || isInPip() || url.isEmpty() || messageSommeil) {
             return false;
         }
         if (url.equals(mediaUrl)) {
             Toast.makeText(this, "🔔 " + titre + " commence", Toast.LENGTH_LONG).show();
             return true;
         }
+        afficherMessage("🔔 " + titre + " commence sur " + chaine + "\\n"
+                + (surTelevision() ? "OK pour y aller    Retour pour ignorer" : "Toucher pour y aller"), RAPPEL_MS);
+        rappelUrl = url;
+        return true;
+    }
+
+    private void afficherMessage(String texte, long dureeMs) {
         if (rappelView == null) {
             float d = getResources().getDisplayMetrics().density;
             rappelView = new android.widget.TextView(this);
@@ -2097,17 +2352,18 @@ public class NativePlayerActivity extends AppCompatActivity {
             lp.setMargins(Math.round(32 * d), 0, Math.round(32 * d), Math.round(48 * d));
             addContentView(rappelView, lp);
         }
-        rappelView.setText("🔔 " + titre + " commence sur " + chaine + "\\n"
-                + (surTelevision() ? "OK pour y aller    Retour pour ignorer" : "Toucher pour y aller"));
+        rappelView.setText(texte);
         rappelView.setVisibility(View.VISIBLE);
-        rappelUrl = url;
         rappelDepuis = android.os.SystemClock.uptimeMillis();
         uiHandler.removeCallbacks(finRappel);
-        uiHandler.postDelayed(finRappel, RAPPEL_MS);
-        return true;
+        uiHandler.postDelayed(finRappel, dureeMs);
     }
 
     private void accepterRappel() {
+        if (messageSommeil) {
+            programmerSommeil(30 * MINUTE_MS);
+            return;
+        }
         String url = rappelUrl;
         fermerRappel();
         if (url == null) {
@@ -2133,7 +2389,7 @@ public class NativePlayerActivity extends AppCompatActivity {
         if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
             toucheRappel = 0;
             boolean retour = code == KeyEvent.KEYCODE_BACK;
-            if (rappelUrl == null || !(retour || isOkKey(code))
+            if ((rappelUrl == null && !messageSommeil) || !(retour || isOkKey(code))
                     || android.os.SystemClock.uptimeMillis() - rappelDepuis < RAPPEL_GARDE_MS) {
                 return false;
             }
@@ -2319,6 +2575,7 @@ public class NativePlayerActivity extends AppCompatActivity {
         feuillete = -1;
         revoirPossible = false;
         dernierProgramme = "";
+        finEmissionMs = 0;
         startPositionMs = 0;
         qualiteForcee = false;
         mediaUrl = url;
@@ -2327,6 +2584,9 @@ public class NativePlayerActivity extends AppCompatActivity {
         }
         fluxHls = estHls(url);
         mediaTitle = title == null ? "" : title;
+        if (sonDecale != null) {
+            sonDecale.regler(decalageSon());
+        }
         titleView.setText(mediaTitle);
         statusView.setVisibility(View.GONE);
 
@@ -3199,6 +3459,31 @@ public class NativePlayerActivity extends AppCompatActivity {
             });
         }
 
+        long sommeil = sommeilReste();
+        labels.add("🌙 Arrêt automatique" + (sommeil > 0
+                ? " ✓ (" + heureCourte(System.currentTimeMillis() + sommeil) + ")" : ""));
+        actions.add(new Runnable() {
+            @Override
+            public void run() {
+                choisirSommeil();
+            }
+        });
+        final boolean egal = volumeEgal();
+        labels.add("🔉 Volume égal entre les chaînes" + (egal ? " ✓" : ""));
+        actions.add(new Runnable() {
+            @Override
+            public void run() {
+                setVolumeEgal(!egal);
+            }
+        });
+        labels.add("👄 Décalage du son : " + texteDecalage(decalageSon()));
+        actions.add(new Runnable() {
+            @Override
+            public void run() {
+                montrerDecalage();
+            }
+        });
+
         // Sources : autres versions du même contenu (menu « Sources » du
         // lecteur web) — changer de source se fait sur place, sans repasser
         // par la page.
@@ -3485,6 +3770,7 @@ public class NativePlayerActivity extends AppCompatActivity {
         uiHandler.removeCallbacks(hideProgBarRunnable);
         uiHandler.removeCallbacks(numberRunnable);
         uiHandler.removeCallbacks(finRappel);
+        uiHandler.removeCallbacks(sommeilRunnable);
         timeoutHandler.removeCallbacks(timeoutRunnable);
         if (castPlayer != null) {
             castPlayer.setSessionAvailabilityListener(null);
@@ -4091,7 +4377,7 @@ def patch_main_activity():
 
 write_if_changed(PKG_DIR + "/NativePlayerPlugin.java", PLUGIN_JAVA)
 write_if_changed(PKG_DIR + "/NativePlayerActivity.java", ACTIVITY_JAVA)
-for _nom in ("DirectDiffere", "SourceDifferee", "MiniGuide", "Cadence", "FrequenceImage"):
+for _nom in ("DirectDiffere", "SourceDifferee", "MiniGuide", "Cadence", "FrequenceImage", "Nivellement", "SonEgal", "SonDecale"):
     write_if_changed(PKG_DIR + "/" + _nom + ".java", open("native/lecteur/" + _nom + ".java", encoding="utf-8").read())
 write_if_changed(PKG_DIR + "/CastOptionsProvider.java", CAST_OPTIONS_PROVIDER_JAVA)
 write_if_changed(RES_DIR + "/layout/activity_native_player.xml", LAYOUT_XML)

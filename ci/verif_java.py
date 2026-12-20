@@ -150,7 +150,7 @@ def main():
         compilees.append(nom)
     # Fichiers Java du lecteur copiés tels quels (native/lecteur), sauf ceux
     # qui dépendent de Media3.
-    for nom in ("DirectDiffere", "MiniGuide", "Cadence"):
+    for nom in ("DirectDiffere", "MiniGuide", "Cadence", "Nivellement"):
         java = open(os.path.join(RACINE, "native/lecteur", nom + ".java"), encoding="utf-8").read()
         open(os.path.join(dossier, nom + ".java"), "w").write(java)
         compilees.append(nom)

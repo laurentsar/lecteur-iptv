@@ -47,6 +47,15 @@ r = A.aProgrammer(R(), ep, [], t(10, 12));
 est('épisode annulé à la main : pas repris', r.ajouter.map(x => x.start), [t(17, 21, 10)]);
 A.oterSerie('u1', 'Série');
 est('règle retirée', A.series().length, 0);
+const fr3 = [p('Rugby : France - Écosse', t(11, 15), t(11, 17)), p('Champions de demain', t(10, 10), t(10, 13))];
+const listes = A.listesUniques([{ n: 'tf1' }, { n: 'tf1 hd' }, { n: 'fr3' }, { n: 'fr3 nord' }, { n: 'vide' }],
+  c => ({ 'tf1': ep, 'tf1 hd': ep, 'fr3': fr3, 'fr3 nord': fr3.slice() })[c.n]);
+est('recherche : versions d’une chaîne réunies', listes.map(l => l.chaine.n), ['tf1', 'fr3', 'fr3 nord']);
+const ch = (q, now) => A.trierEmissions(A.chercherEmissions(listes, q, now || t(10, 12))).map(e => e.chaine.n + ' ' + e.prog.titre);
+est('recherche : accents et ordre des mots ignorés, régions réunies', ch('ecosse RUGBY'), ['fr3 Rugby : France - Écosse']);
+est('recherche : début de mot seulement', [ch('rug').length, ch('one').length, ch('champ').length], [1, 0, 1]);
+est('recherche : triée par heure, émissions finies écartées', ch('série', t(10, 22, 30)), ['tf1 Série S1 E2', 'tf1 Série', 'tf1 Série S1 E3']);
+est('recherche : trop courte, ou ponctuation seule', [ch('s'), ch('…!')], [[], []]);
 mem['iptv:series'] = '{cassé';
 est('stockage abîmé : liste vide', A.series(), []);
 console.log(`\n=== ${ok} réussis, ${ko} échoués ===`);

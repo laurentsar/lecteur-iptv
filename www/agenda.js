@@ -2,7 +2,8 @@
  *  - ceSoir() : l'émission de la soirée d'une chaîne ;
  *  - rappels  : « Me prévenir », gardés jusqu'au début de l'émission ;
  *  - séries   : « Enregistrer la série », règles rejouées à chaque chargement
- *    du guide pour programmer les épisodes qui viennent d'y apparaître.
+ *    du guide pour programmer les épisodes qui viennent d'y apparaître ;
+ *  - recherche d'émissions dans tout le guide, par leur titre.
  */
 (function (global) {
   'use strict';
@@ -134,7 +135,53 @@
     return r;
   }
 
+  // ---------- recherche dans les titres ----------
+  var titresNormes = new Map();   // les mêmes titres reviennent sans cesse
+  function norme(t) {
+    var n = titresNormes.get(t);
+    if (n === undefined) {
+      n = ' ' + String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+      if (titresNormes.size > 60000) titresNormes.clear();
+      titresNormes.set(t, n);
+    }
+    return n;
+  }
+  // Chaque programme une seule fois : les versions HD, FHD… d'une chaîne
+  // partagent la même liste. La première chaîne trouvée la représente.
+  function listesUniques(chaines, progsDe) {
+    var vues = new Set(), r = [];
+    (chaines || []).forEach(function (c) {
+      var progs = progsDe(c);
+      if (!progs || !progs.length || vues.has(progs)) return;
+      vues.add(progs); r.push({ chaine: c, progs: progs });
+    });
+    return r;
+  }
+  // Émissions en cours ou à venir dont le titre contient le début de chaque
+  // mot cherché : « foot » trouve « Football », « one » ne trouve pas « Champions ».
+  function chercherEmissions(listes, texte, now) {
+    var mots = norme(texte).split(' ').filter(Boolean), r = [];
+    if (mots.join('').length < 3) return r;
+    listes.forEach(function (l) {
+      l.progs.forEach(function (p) {
+        if (!p.titre || !(p.stop > now)) return;
+        var t = norme(p.titre);
+        if (mots.every(function (m) { return t.indexOf(' ' + m) >= 0; })) r.push({ chaine: l.chaine, prog: p });
+      });
+    });
+    return r;
+  }
+  // Par heure ; la même diffusion sur des chaînes régionales compte une fois.
+  function trierEmissions(trouvees) {
+    var vues = new Set();
+    return trouvees.filter(function (e) {
+      var k = norme(e.prog.titre) + '|' + e.prog.start;
+      return !vues.has(k) && vues.add(k);
+    }).sort(function (a, b) { return a.prog.start - b.prog.start; });
+  }
+
   var Agenda = {
+    listesUniques: listesUniques, chercherEmissions: chercherEmissions, trierEmissions: trierEmissions,
     ceSoir: ceSoir, rappels: rappels, aRappel: aRappel, poserRappel: poserRappel, oterRappel: oterRappel, rappelDu: rappelDu,
     cleTitre: cleTitre, series: series, serieDe: serieDe, poserSerie: poserSerie, oterSerie: oterSerie, exclure: exclure, aProgrammer: aProgrammer
   };

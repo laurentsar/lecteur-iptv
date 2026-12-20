@@ -786,6 +786,7 @@
       if (isTabActive('direct')) renderKind('direct');
       if (isTabActive('guide')) renderGuide(false);
       if (isTabActive('accueil')) majAccueil();
+      if (completerRecherche) completerRecherche();
       if (isTabActive('maliste')) majListe('listeFavoris', renderFavoris);
       preparerArchives();
     }
@@ -2140,12 +2141,66 @@
     return (state.playlist && state.playlist.type === 'm3u') ? openSerieM3u(serie) : openSerieXtream(serie);
   }
 
+  // Émissions du guide, par petits lots : des dizaines de milliers de titres
+  // figeraient l'écran d'un boîtier. `valable` devient faux si la recherche change.
+  var EMISSIONS_PAGE = 12;
+  function chercherEmissions(q, valable) {
+    return searchPool('direct').then(function (items) {
+      var favs = {};
+      Store.getFavoris().forEach(function (f) { favs[f.url] = true; });
+      var ordre = items.filter(function (i) { return favs[i.url]; }).concat(items.filter(function (i) { return !favs[i.url]; }));
+      var listes = Agenda.listesUniques(ordre, function (i) { return Epg.progsFor(state.epgMap, cleEpg(i), i.name); });
+      var trouvees = [], i = 0;
+      return new Promise(function (fini) {
+        (function lot() {
+          if (!valable()) return fini(null);
+          trouvees = trouvees.concat(Agenda.chercherEmissions(listes.slice(i, i + 30), q, Date.now()));
+          i += 30;
+          if (i < listes.length) setTimeout(lot, 0);
+          else fini(Agenda.trierEmissions(trouvees));
+        })();
+      });
+    });
+  }
+  function quand(prog) {
+    var now = Date.now();
+    if (prog.start <= now) return 'En ce moment';
+    var d = new Date(prog.start), jour = new Date(now);
+    if (d.toDateString() === jour.toDateString()) return heure(prog.start);
+    jour.setDate(jour.getDate() + 1);
+    return (d.toDateString() === jour.toDateString() ? 'Demain'
+      : d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' })) + ' ' + heure(prog.start);
+  }
+  function montrerEmissions(box, emissions, combien) {
+    box.innerHTML = '';
+    if (!emissions.length) return;
+    box.appendChild(el('div', 'cat-title', '🗓️ Émissions (' + emissions.length + ')'));
+    var liste = el('div', 'now-liste');
+    emissions.slice(0, combien).forEach(function (e) {
+      var c = { url: e.chaine.url, name: e.chaine.name, logo: e.chaine.logo, epgKey: cleEpg(e.chaine) };
+      liste.appendChild(ligneEmission(c, e.prog, quand(e.prog) + ' · ' + c.name, function () { openProgActions(c, e.prog); }));
+    });
+    box.appendChild(liste);
+    if (emissions.length > combien) {
+      var plus = el('button', 'ghost wide', 'Plus d’émissions');
+      plus.addEventListener('click', function () {
+        montrerEmissions(box, emissions, combien + EMISSIONS_PAGE);
+        var suite = box.querySelectorAll('.now-ligne')[combien];
+        if (suite) suite.focus();
+      });
+      box.appendChild(plus);
+    }
+  }
+  // Guide arrivé pendant une recherche : la compléter, sans toucher au reste.
+  var completerRecherche = null;
+
   var universalSearchTimer;
   function renderUniversalSearch() {
     var input = $id('rechUniverselle');
     var q = input.value.trim().toLowerCase();
     var out = $id('accueilSearchResults');
     out.innerHTML = '';
+    completerRecherche = null;
     if (!q || !state.playlist) return;
     out.appendChild(el('div', 'hint', 'Recherche…'));
     Promise.all([searchPool('direct'), searchPool('films'), searchPool('series')]).then(function (r) {
@@ -2154,7 +2209,25 @@
       var fil = r[1].filter(function (it) { return matchesSearch(it, q); }).slice(0, 8);
       var ser = r[2].filter(function (it) { return matchesSearch(it, q); }).slice(0, 8);
       out.innerHTML = '';
-      if (!dir.length && !fil.length && !ser.length) { out.appendChild(el('div', 'hint', 'Aucun résultat.')); return; }
+      var vide = !dir.length && !fil.length && !ser.length;
+      var boxEmissions = el('div', 'emissions-trouvees');
+      function valable() { return input.value.trim().toLowerCase() === q && boxEmissions.isConnected; }
+      function emissions() {
+        if (!valable()) return;
+        boxEmissions.innerHTML = '';
+        if (!state.epgMap) {
+          kickEpg();
+          boxEmissions.appendChild(el('p', 'hint', state.epgLoading ? 'Émissions : guide TV en cours de chargement…'
+            : vide ? 'Aucun résultat. Guide TV indisponible : émissions non cherchées.' : 'Guide TV indisponible : émissions non cherchées.'));
+          return;
+        }
+        chercherEmissions(q, valable).then(function (trouvees) {
+          if (!trouvees || !valable()) return;
+          montrerEmissions(boxEmissions, trouvees, EMISSIONS_PAGE);
+          if (vide && !trouvees.length) boxEmissions.appendChild(el('div', 'hint', 'Aucun résultat.'));
+        });
+      }
+      completerRecherche = emissions;
       [['📺 Chaînes', dir, openChannelVersions], ['🎬 Films', fil, openFilm], ['🎞️ Séries', ser, openSerie]].forEach(function (section) {
         var label = section[0], items = section[1], onOpen = section[2];
         if (!items.length) return;
@@ -2163,6 +2236,9 @@
         items.forEach(function (it) { grid.appendChild(card(it, { onOpen: onOpen })); });
         out.appendChild(grid);
       });
+      // Juste après les chaînes, avant les films et séries.
+      out.insertBefore(boxEmissions, dir.length ? out.children[2] || null : out.firstChild);
+      emissions();
     }).catch(function (err) {
       out.innerHTML = '';
       out.appendChild(el('div', 'hint', 'Recherche impossible : ' + err.message));

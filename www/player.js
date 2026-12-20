@@ -1899,11 +1899,7 @@
 
 
   function nativeProgramText(url) {
-    var list = (global.AppZap && global.AppZap.list()) || [];
-    var item = null;
-    for (var i = 0; i < list.length; i++) {
-      if (list[i].url === url) { item = list[i]; break; }
-    }
+    var item = chaineZappee(url);
     var epg = (item && global.AppZap && global.AppZap.epgNow)
       ? global.AppZap.epgNow(item.epgKey, item.name) : null;
     return texteMaintenantEnsuite(epg);
@@ -1912,13 +1908,18 @@
   function chaineZappee(url) {
     var list = (global.AppZap && global.AppZap.list()) || [];
     for (var i = 0; i < list.length; i++) if (list[i].url === url || vivante(list[i].url) === url) return list[i];
+    // Ouverte depuis l'accueil, la liste des chaînes pas encore chargée.
+    if (url === originalUrl && originalTitle) return { url: url, name: originalTitle, epgKey: currentEpgKey || null };
     return null;
   }
   function pushNativeInfo(plugin) {
     if (!plugin.setInfo) return;
     var c = chaineZappee(originalUrl), App = global.AppZap;
+    var epg = c && App && App.epgNow ? App.epgNow(c.epgKey, c.name) : null;
     plugin.setInfo({
       text: nativeProgramText(originalUrl),
+      // « Arrêt automatique à la fin de l'émission ».
+      finMs: (epg && epg.now && epg.now.stop) || 0,
       // « Reprendre au début » dans le menu du lecteur natif.
       revoir: !!(currentIsLive && App && App.revoirPossible && App.revoirPossible(originalUrl, c && c.epgKey, (c && c.name) || originalTitle))
     }).catch(function () {});
@@ -1958,6 +1959,7 @@
         if (list[i].url === info.url) { item = list[i]; break; }
       }
       currentLogo = (item && item.logo) || '';
+      currentEpgKey = (item && item.epgKey) || '';
       memoriserChaine(info.url, originalTitle, { live: true, epgKey: item && item.epgKey, logo: currentLogo });
       pushNativeInfo(plugin);
     });

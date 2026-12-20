@@ -25,6 +25,7 @@ jobs:
       - run: python3 ci/verif_java.py "$RUNNER_TEMP/verif-java"
       # Pause du direct : enregistreur essayé contre un faux serveur IPTV.
       - run: |
-          javac -encoding UTF-8 -d "$RUNNER_TEMP/essai" native/lecteur/DirectDiffere.java native/lecteur/Cadence.java native/lecteur/test/*.java
+          javac -encoding UTF-8 -d "$RUNNER_TEMP/essai" native/lecteur/DirectDiffere.java native/lecteur/Cadence.java native/lecteur/Nivellement.java native/lecteur/test/*.java
           java -cp "$RUNNER_TEMP/essai" com.laurent.iptvlecteur.EssaiDirectDiffere
           java -cp "$RUNNER_TEMP/essai" com.laurent.iptvlecteur.EssaiCadence
+          java -cp "$RUNNER_TEMP/essai" com.laurent.iptvlecteur.EssaiNivellement
