@@ -278,6 +278,87 @@ public class NativePlayerPlugin extends Plugin {
         instance.notifyListeners("rappel", data);
     }
 
+    // Guide TV (XMLTV) : souvent plusieurs dizaines de Mo, et des minutes
+    // avant le premier octet quand le serveur le fabrique à la demande. Reçu
+    // dans un fichier que la page relit ensuite, au lieu de traverser le pont
+    // en texte. Pas de durée totale limitée tant que des données arrivent.
+    @PluginMethod
+    public void telechargerGuide(final PluginCall call) {
+        final String adresse = call.getString("url", "");
+        final String agent = call.getString("agent", "");
+        final java.io.File fichier = new java.io.File(getContext().getCacheDir(), "guide-" + System.nanoTime() + ".xml");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    long debut = System.currentTimeMillis();
+                    recevoirGuide(adresse, agent, fichier);
+                    JSObject ret = new JSObject();
+                    ret.put("chemin", fichier.getAbsolutePath());
+                    ret.put("octets", fichier.length());
+                    ret.put("ms", System.currentTimeMillis() - debut);
+                    call.resolve(ret);
+                } catch (java.net.SocketTimeoutException e) {
+                    fichier.delete();
+                    call.reject("le serveur ne répond pas (délai dépassé)");
+                } catch (Exception e) {
+                    fichier.delete();
+                    // Jamais l'adresse dans le message : elle contient les identifiants.
+                    String m = e.getMessage() == null ? "" : e.getMessage();
+                    call.reject(m.startsWith("HTTP ") ? m : "connexion impossible (" + e.getClass().getSimpleName() + ")");
+                }
+            }
+        }).start();
+    }
+
+    private static void recevoirGuide(String adresse, String agent, java.io.File fichier) throws java.io.IOException {
+        java.net.URL url = new java.net.URL(adresse);
+        for (int saut = 0; saut < 6; saut++) {
+            java.net.HttpURLConnection c = (java.net.HttpURLConnection) url.openConnection();
+            try {
+                c.setConnectTimeout(20000);
+                c.setReadTimeout(180000);
+                c.setInstanceFollowRedirects(false);
+                if (!agent.isEmpty()) {
+                    c.setRequestProperty("User-Agent", agent);
+                }
+                int code = c.getResponseCode();
+                if (code >= 300 && code < 400 && c.getHeaderField("Location") != null) {
+                    url = new java.net.URL(url, c.getHeaderField("Location"));
+                    continue;
+                }
+                if (code < 200 || code >= 300) {
+                    throw new java.io.IOException("HTTP " + code);
+                }
+                try (java.io.InputStream in = c.getInputStream();
+                        java.io.OutputStream out = new java.io.FileOutputStream(fichier)) {
+                    byte[] bloc = new byte[65536];
+                    int n;
+                    while ((n = in.read(bloc)) != -1) {
+                        out.write(bloc, 0, n);
+                    }
+                }
+                return;
+            } finally {
+                c.disconnect();
+            }
+        }
+        throw new java.io.IOException("HTTP 310");
+    }
+
+    // Guide relu par la page : le fichier ne sert plus. Emporte aussi ceux
+    // qu'une fermeture de l'appli aurait laissés.
+    @PluginMethod
+    public void effacerGuide(PluginCall call) {
+        java.io.File[] tous = getContext().getCacheDir().listFiles();
+        for (int i = 0; tous != null && i < tous.length; i++) {
+            if (tous[i].getName().matches("guide-[0-9]+[.]xml")) {
+                tous[i].delete();
+            }
+        }
+        call.resolve();
+    }
+
     // Fréquences de cet écran à sa définition actuelle, pour n'activer
     // l'option « Adapter l'écran » que là où elle sert.
     @PluginMethod

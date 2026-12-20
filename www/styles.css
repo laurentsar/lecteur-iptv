@@ -968,6 +968,11 @@ html.atv { scroll-padding: 64px 0 24px; }
 .atv body.tv .tab-lb { font-size: 16px; display: none; }
 .atv body.tv .tabs:focus-within .tab-lb { display: block; }
 .atv .tab-plus { display: flex; order: 2; }
+/* L'en-tête étant masqué sur TV, la version va en bas du menu. */
+.atv body.tv .tabs::after {
+  content: attr(data-version); order: 9; margin-top: auto; width: 100%; text-align: center;
+  font-size: 12px; font-weight: 700; color: var(--muted);
+}
 .atv .tab[data-tab="radio"], .atv .tab[data-tab="youtube"], .atv .tab[data-tab="jeux"] { display: none; order: 3; }
 .atv .tabs.plus .tab[data-tab="radio"], .atv .tabs.plus .tab[data-tab="youtube"], .atv .tabs.plus .tab[data-tab="jeux"] { display: flex; }
 

@@ -267,7 +267,7 @@
   // l'API Xtream.
   function fetchXmltv(url, opts) {
     var bytesPromise = (global.Net && global.Net.isNative())
-      ? global.Net.fetchBytes(url)
+      ? (global.Net.fetchGuide || global.Net.fetchBytes)(url)
       : fetch(url).then(function (r) {
           if (!r.ok) throw new Error('HTTP ' + r.status);
           return r.arrayBuffer();

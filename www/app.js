@@ -603,7 +603,7 @@
     Store.setActivePlaylistId(id);
     state.serveur = null; state.serveurPromise = null; state.serveursHS = [];
     state.playlist = Store.getPlaylists().find(function (p) { return p.id === id; }) || null;
-    state.m3uData = null; state.epgMap = null; state.epgLoading = false; state.epgError = null; state.epgFailedUrl = null; state.epgDebug = null;
+    state.m3uData = null; state.epgMap = null; state.epgLoading = false; state.epgError = null; state.epgFailedUrl = null; state.epgDebug = null; state.epgEchecs = 0; clearTimeout(essaiGuide);
     state.xtreamCats = { direct: null, films: null, series: null };
     state.xtreamItems = { direct: null, films: null, series: null };
     state.activeCategory = { direct: '', films: '', series: '' };
@@ -717,9 +717,10 @@
   // XMLTV standard des panels Xtream Codes (xmltv.php) — une seule requête
   // couvrant toutes les chaînes, indexée par id de chaîne (= stream_id pour
   // Xtream, selon la convention standard de ces panels).
-  function kickEpg() {
+  var essaiGuide = null;
+  function kickEpg(relance) {
     var pl = state.playlist;
-    if (!pl || state.epgMap || state.epgLoading) return;
+    if (!pl || (state.epgMap && !relance) || state.epgLoading) return;
     var url = pl.type === 'm3u'
       // state.m3uData peut encore être vide à ce stade (kickEpg est appelé
       // au tout début de renderGuide(), avant même que ensureM3uLoaded()
@@ -738,63 +739,40 @@
         : 'Guide TV indisponible sur ce compte Xtream.';
       return;
     }
-    // Une URL déjà tentée et en échec n'est pas retentée à chaque rendu
-    // (renderGuide() appelle kickEpg() à chaque affichage, et le
-    // gestionnaire d'échec ci-dessous rappelle lui-même renderGuide() pour
-    // afficher le message) — seulement si l'URL change réellement.
-    if (state.epgFailedUrl === url) return;
+    // Une URL en échec n'est pas retentée à chaque rendu (renderGuide()
+    // appelle kickEpg() à chaque affichage), mais par essaiGuide, plus tard.
+    if (state.epgFailedUrl === url && !relance) return;
     state.epgLoading = true;
     state.epgError = null;
-    // Filet de sécurité : sans délai maximum, un serveur EPG qui ne répond
-    // jamais (fréquent chez certains fournisseurs IPTV) laisse epgLoading
-    // bloqué à true pour toujours — la garde en tête de fonction
-    // ci-dessus court-circuite alors silencieusement tous les appels
-    // suivants, sans jamais afficher ni erreur ni diagnostic (le guide
-    // reste vide sans aucune explication visible).
-    // Un XMLTV de panel IPTV pèse couramment une vingtaine de mégaoctets :
-    // sur une télé ou un boîtier, téléchargement et analyse demandent bien
-    // plus que les quelques secondes d'une requête ordinaire — 15 s
-    // déclenchaient un faux « délai dépassé » alors que le guide arrivait.
-    // Doit rester PLUS LONG que le délai de la couche réseau pour le binaire
-    // (BYTES_TIMEOUT_MS dans net.js) : sinon c'est toujours ce filet-ci qui
-    // se déclenche, et son message générique masque celui, plus précis, de
-    // la requête elle-même.
-    var EPG_TIMEOUT_MS = 150000;
-    var timedOut = false;
-    var timeoutId = setTimeout(function () {
-      timedOut = true;
+    state.epgFailedUrl = null;
+    clearTimeout(essaiGuide);
+    // Filet de sécurité si aucune réponse n'arrivait jamais. Plus long que
+    // les délais de la couche réseau (net.js, telechargerGuide), qui donnent
+    // un message plus précis.
+    var EPG_TIMEOUT_MS = 15 * 60000;
+    var fini = false;
+    function encoreUtile() { return !fini && state.playlist === pl; }
+    var timeoutId = setTimeout(function () { rate(new Error('le serveur ne répond pas (délai dépassé)')); }, EPG_TIMEOUT_MS);
+    function rate(err) {
+      if (!encoreUtile()) return;
+      fini = true;
+      clearTimeout(timeoutId);
       state.epgLoading = false;
       state.epgFailedUrl = url;
-      state.epgError = 'Chargement du guide TV impossible : le serveur ne répond pas (délai dépassé).';
+      // Un guide plus ancien est affiché : pas d'alerte, juste un autre essai.
+      state.epgError = state.epgMap ? null : 'Chargement du guide TV impossible : ' + err.message;
+      Net.note('✖ guide : ' + err.message);
+      console.warn('EPG', err.message);
+      // 1 min, 5 min, puis toutes les 15 min.
+      var attente = [1, 5][state.epgEchecs || 0] || 15;
+      state.epgEchecs = (state.epgEchecs || 0) + 1;
+      state.epgProchain = Date.now() + attente * 60000;
+      essaiGuide = setTimeout(function () { if (state.playlist === pl) kickEpg(true); }, attente * 60000);
       if (isTabActive('guide')) renderGuide(false);
-    }, EPG_TIMEOUT_MS);
-    // Guide déjà analysé et encore frais : on repart de la copie locale
-    // (IndexedDB) plutôt que de retélécharger et réanalyser des dizaines de
-    // mégaoctets de XMLTV à chaque lancement — voir Store.epgGet/epgSet. Ça
-    // rend aussi le Guide consultable quand la source EPG est momentanément
-    // injoignable.
-    // Guide allégé : seulement les chaînes de la playlist, et sur un appareil
-    // à petite mémoire (Fire TV Stick) seulement aujourd'hui et demain. La
-    // copie locale dépend des deux : sa clé change si la playlist change.
-    var leger = Epg.appareilLeger();
-    chainesPourEpg().then(function (items) {
-      var voulues = Epg.chainesVoulues(items);
-      var cle = url + '#' + (voulues ? voulues.signature : 'tout') + (leger ? '#leger' : '');
-      return Store.epgGet(cle).then(function (cached) {
-        if (cached) { Net.note('✔ cache EPG (' + Object.keys(cached).length + ' chaînes)'); return cached; }
-        Net.note('… EPG absent du cache ou périmé : téléchargement' +
-          (voulues ? ' (filtré sur ' + items.length + ' chaînes)' : '') + (leger ? ', aujourd\'hui et demain' : ''));
-        return Epg.fetchXmltv(url, { voulues: voulues, leger: leger }).then(function (map) {
-          // écriture en tâche de fond ; un échec est noté dans le journal réseau
-          Store.epgSet(cle, map).then(function () { Net.note('✔ EPG enregistré en cache'); },
-            function (e) { Net.note('✖ EPG NON enregistré en cache : ' + ((e && e.message) || e)); });
-          return map;
-        });
-      });
-    }).then(function (map) {
-      if (timedOut) return; // réponse arrivée après coup — l'échec par délai a déjà été traité
-      clearTimeout(timeoutId);
-      state.epgMap = map; state.epgLoading = false; state.epgFailedUrl = null;
+      if (isTabActive('accueil')) majAccueil();
+    }
+    function poser(map) {
+      state.epgMap = map; state.epgFailedUrl = null; state.epgError = null;
       // Diagnostic affiché dans le Guide (voir renderGuide) : le
       // chargement peut réussir (pas d'erreur réseau/XML) tout en ne
       // contenant aucun programme exploitable pour ces chaînes
@@ -807,16 +785,52 @@
       if (isTabActive('accueil')) majAccueil();
       if (isTabActive('maliste')) majListe('listeFavoris', renderFavoris);
       preparerArchives();
-      suivreSeries();
-    }).catch(function (err) {
-      if (timedOut) return; // délai déjà traité
+    }
+    // Même adresse de serveur que la playlist (secours compris).
+    function telecharger(opts) {
+      return serveurActif().then(function () { return Epg.fetchXmltv(window.AppUrlVivante(url), opts); }).catch(function (err) {
+        return basculerServeur().then(function (ok) { if (!ok) throw err; return telecharger(opts); });
+      });
+    }
+    // Guide déjà analysé et encore frais : on repart de la copie locale
+    // (IndexedDB) plutôt que de retélécharger et réanalyser des dizaines de
+    // mégaoctets de XMLTV à chaque lancement — voir Store.epgGet/epgSet.
+    // Périmée, elle est montrée en attendant la nouvelle.
+    // Guide allégé : seulement les chaînes de la playlist, et sur un appareil
+    // à petite mémoire (Fire TV Stick) seulement aujourd'hui et demain. La
+    // copie locale dépend des deux : sa clé change si la playlist change.
+    var leger = Epg.appareilLeger();
+    chainesPourEpg().then(function (items) {
+      var voulues = Epg.chainesVoulues(items);
+      var cle = url + '#' + (voulues ? voulues.signature : 'tout') + (leger ? '#leger' : '');
+      return Store.epgGet(cle).then(function (cached) {
+        if (cached) { Net.note('✔ cache EPG (' + Object.keys(cached).length + ' chaînes)'); return cached; }
+        Net.note('… EPG absent du cache ou périmé : téléchargement' +
+          (voulues ? ' (filtré sur ' + items.length + ' chaînes)' : '') + (leger ? ', aujourd\'hui et demain' : ''));
+        return Store.epgVieux(cle).then(function (vieux) {
+          if (vieux && encoreUtile() && !state.epgMap) { Net.note('… ancien guide affiché en attendant'); poser(vieux); }
+          return telecharger({ voulues: voulues, leger: leger });
+        }).then(function (map) {
+          // Réponse sans aucun programme (page d'erreur du serveur) : ne
+          // doit pas remplacer un guide valable.
+          if (!Object.keys(map).length) throw new Error('le serveur a renvoyé un guide vide');
+          // écriture en tâche de fond ; un échec est noté dans le journal réseau
+          Store.epgSet(cle, map).then(function () { Net.note('✔ EPG enregistré en cache'); },
+            function (e) { Net.note('✖ EPG NON enregistré en cache : ' + ((e && e.message) || e)); });
+          return map;
+        });
+      });
+    }).then(function (map) {
+      if (!encoreUtile()) return;   // délai dépassé, ou playlist changée entre-temps
+      fini = true;
       clearTimeout(timeoutId);
       state.epgLoading = false;
-      state.epgFailedUrl = url;
-      state.epgError = 'Chargement du guide TV impossible : ' + err.message;
-      console.warn('EPG', err.message);
-      if (isTabActive('guide')) renderGuide(false);
-    });
+      state.epgEchecs = 0;
+      poser(map);
+      suivreSeries();
+      // Appli laissée ouverte : guide renouvelé de temps en temps.
+      essaiGuide = setTimeout(function () { if (state.playlist === pl) kickEpg(true); }, 6.5 * 3600 * 1000);
+    }).catch(rate);
   }
 
   // Chaînes en direct de la playlist active ({ epgKey, epgId, name }), pour
@@ -2994,8 +3008,8 @@
     setTimeout(function () {
       var pl = state.playlist;
       if (!pl || state.epgMap || state.epgLoading || !isTabActive('accueil')) return;
-      if (pl.type === 'm3u') ensureM3uLoaded().then(kickEpg).catch(function () {});
-      else kickEpg();
+      if (pl.type === 'm3u') ensureM3uLoaded().then(function () { kickEpg(); if (state.epgLoading) majAccueil(); }).catch(function () {});
+      else { kickEpg(); if (state.epgLoading) majAccueil(); }
     }, 2500);
   }
   // Barres d'avancement et changements d'émission.
@@ -3080,6 +3094,13 @@
         });
         container.appendChild(listeNow);
       }
+    }
+
+    // Sans guide, « En ce moment » et « Ce soir » manquent : dire pourquoi.
+    else if (state.epgLoading || state.epgError) {
+      container.appendChild(el('p', 'hint guide-etat', state.epgLoading
+        ? '⏳ Guide TV en cours de chargement… « En ce moment » et « Ce soir » s’afficheront ensuite.'
+        : '⚠️ ' + state.epgError + (state.epgProchain ? '. Nouvel essai à ' + heure(state.epgProchain) + '.' : '')));
     }
 
     // ---- Dernières chaînes regardées.
@@ -3803,6 +3824,7 @@
     setupFiltreNuit();
     ['plusDirect', 'plusFilms', 'plusSeries', 'plusRadio'].forEach(autoCharger);
     if (window.HaSync) HaSync.start();
+    $id('tabs').dataset.version = 'v' + (window.APP_VERSION || '');   // bas du menu TV
     $id('verChip').textContent = 'v' + (window.APP_VERSION || '');
     $id('verText').textContent = 'v' + (window.APP_VERSION || '');
     pruneHiddenFavoris();

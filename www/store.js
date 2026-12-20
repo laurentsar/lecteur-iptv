@@ -405,12 +405,30 @@
   }
   function epgSet(url, map) {
     if (!url || !map) return Promise.resolve(false);
-    return idbSet('epg:' + url, { at: Date.now(), map: map });
+    // Dernier guide de cette source, quelle que soit la liste de chaînes
+    // (la clé change avec elle) : voir epgVieux.
+    var source = url.split('#')[0];
+    return idbSet('epg:' + url, { at: Date.now(), map: map }).then(function (ok) {
+      return idbSet('epgdernier:' + source, url).then(function () { return ok; });
+    });
+  }
+  // Guide périmé mais encore utile (il couvre plusieurs jours) : montré tout
+  // de suite, en attendant le nouveau ou si le serveur ne répond pas.
+  var EPG_VIEUX_MS = 4 * 24 * 3600 * 1000;
+  function epgVieux(url) {
+    function lire(cle) {
+      return idbGet('epg:' + cle).then(function (rec) {
+        return rec && rec.map && rec.at && Date.now() - rec.at < EPG_VIEUX_MS ? rec.map : null;
+      });
+    }
+    return lire(url).then(function (map) {
+      return map || idbGet('epgdernier:' + url.split('#')[0]).then(function (cle) { return cle ? lire(cle) : null; });
+    }).catch(function () { return null; });
   }
 
   global.Store = {
     uid: uid, hydrate: hydrate,
-    epgGet: epgGet, epgSet: epgSet,
+    epgGet: epgGet, epgSet: epgSet, epgVieux: epgVieux,
     getPlaylists: getPlaylists, addPlaylist: addPlaylist,
     updatePlaylist: updatePlaylist, removePlaylist: removePlaylist,
     getActivePlaylistId: getActivePlaylistId, setActivePlaylistId: setActivePlaylistId,

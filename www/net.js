@@ -231,6 +231,24 @@
     return withHttpsDowngrade(url, fetchBytesAttempt);
   }
 
+  // Guide TV : reçu par Android dans un fichier (telechargerGuide, voir
+  // ci/patch_native_player.py), sans durée totale limitée. Ailleurs, ou sur
+  // un APK qui n'a pas encore cette fonction : fetchBytes.
+  function fetchGuide(url) {
+    var C = global.Capacitor, P = nativeHttp() && C.Plugins.NativePlayer;
+    if (!P || !P.telechargerGuide || !C.convertFileSrc) return fetchBytes(url);
+    return withHttpsDowngrade(url, function (u) {
+      return P.telechargerGuide({ url: u, agent: BROWSER_UA }).then(function (r) {
+        note('✔ guide reçu : ' + (r.octets / 1e6).toFixed(1) + ' Mo en ' + Math.round(r.ms / 1000) + ' s');
+        function fini() { if (P.effacerGuide) P.effacerGuide().catch(function () {}); }
+        return fetch(C.convertFileSrc(r.chemin)).then(function (x) {
+          if (!x.ok) throw new Error('fichier du guide illisible');
+          return x.arrayBuffer();
+        }).then(function (b) { fini(); return b; }, function (e) { fini(); throw e; });
+      });
+    });
+  }
+
   function fetchBytesAttempt(url) {
     var http = nativeHttp();
     if (http) {
@@ -337,7 +355,7 @@
   global.Net = {
     joignable: joignable,
     journal: function () { return journal.slice(); }, note: note,
-    fetchText: fetchText, fetchJson: fetchJson, fetchBytes: fetchBytes,
+    fetchText: fetchText, fetchJson: fetchJson, fetchBytes: fetchBytes, fetchGuide: fetchGuide,
     isNative: function () { return !!nativeHttp(); },
     isMixedContentBlocked: isMixedContentBlocked
   };
