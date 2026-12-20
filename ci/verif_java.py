@@ -50,6 +50,7 @@ public class NativePlayerActivity extends androidx.appcompat.app.AppCompatActivi
     static NativePlayerActivity current() { return null; }
     void setProgramInfo(String t) {}
     void setRevoirPossible(boolean b) {}
+    volatile long finEmissionMs;
     boolean montrerRappel(String t, String c, String u) { return false; }
     void recevoirProgrammes(java.util.Map<String, MiniGuide.Programme> p) {}
     void switchTo(java.util.List<Channel> l, int i, String n) {}
