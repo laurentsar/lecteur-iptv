@@ -392,20 +392,20 @@ public class NativePlayerActivity extends AppCompatActivity {
     private static final long STALL_TIMEOUT_MS = 12000;
 
     // Durée d'affichage du bandeau de chaîne après un zapping, alignée sur
-    // celle du bandeau équivalent du lecteur web (showZapBanner).
-    private static final long BANNER_MS = 3000;
+    // celle du bandeau équivalent du lecteur web (showZapBanner), un peu plus court.
+    private static final long BANNER_MS = 2500;
     // Délai après la dernière touche numérique avant de rejoindre la chaîne :
     // il faut laisser le temps de composer un numéro à deux ou trois chiffres.
     private static final long NUMBER_MS = 1500;
-    // Inactivité avant effacement de la barre du haut : même valeur que le
-    // lecteur web (UI_IDLE_MS dans www/player.js).
-    private static final long UI_IDLE_MS = 4000;
+    // Inactivité avant effacement de la barre du haut. Court : elle cache
+    // l'image de la chaîne qu'on vient d'ouvrir.
+    private static final long UI_IDLE_MS = 2500;
     // Fréquence de remontée de la position de lecture, alignée sur celle du
     // lecteur web (saveProgress toutes les 5 s).
     private static final long PROGRESS_MS = 5000;
     // Le bandeau du programme ne reste pas affiché en permanence : il mange
     // le bas de l'image. Même durée que le bandeau équivalent du lecteur web.
-    private static final long PROGBAR_MS = 6000;
+    private static final long PROGBAR_MS = 3000;
 
     // L'écran natif remplace complètement le lecteur web le temps de la
     // lecture : sans les commandes ci-dessous, basculer en natif ferait
@@ -1531,6 +1531,17 @@ public class NativePlayerActivity extends AppCompatActivity {
         // L'image reste à l'écran pendant une pause du direct : le lecteur est
         // alors arrêté pour rendre sa connexion au fournisseur.
         playerView.setKeepContentOnPlayerReset(true);
+        if (isLive) {
+            // Les commandes de lecture posent un voile gris sur toute l'image.
+            // Elles s'ouvraient seules au lancement et à chaque chargement :
+            // sur un direct, seulement à la demande (OK, toucher), et brièvement.
+            playerView.setControllerAutoShow(false);
+            playerView.setControllerShowTimeoutMs(2500);
+            playerView.hideController();
+            if (surTelevision()) {
+                topBar.setVisibility(View.GONE);
+            }
+        }
         miniGuide = new MiniGuide(this, (android.widget.RelativeLayout) findViewById(R.id.playerRoot), hoteMiniGuide,
                 surTelevision() ? Math.round(24 * getResources().getDisplayMetrics().density) : 0);
         DirectDiffere.nettoyer(getCacheDir());
@@ -1538,13 +1549,6 @@ public class NativePlayerActivity extends AppCompatActivity {
         localPlayer = buildLocalPlayer();
         uiHandler.postDelayed(surveillanceImage, 1000);
         appliquerDiagnostic();
-        UiModeManager modeTv = (UiModeManager) getSystemService(UI_MODE_SERVICE);
-        if (modeTv != null && modeTv.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION
-                && !astuceReglagesMontree) {
-            astuceReglagesMontree = true;
-            Toast.makeText(this, "Astuce : ◀ liste des chaînes, ▶ feuilleter, OK maintenu → son, qualité, pause du direct",
-                    Toast.LENGTH_LONG).show();
-        }
 
         // Diffusion Chromecast : CastPlayer implémente la même interface
         // Player qu'ExoPlayer, donc PlayerView continue de fonctionner à
@@ -1838,7 +1842,6 @@ public class NativePlayerActivity extends AppCompatActivity {
     // bouton ⚙️ de la barre du haut. Appui long sur OK, ou touche Menu,
     // l'ouvrent directement (son, qualité, sources, sous-titres).
     private boolean appuiLongOk = false;
-    private static boolean astuceReglagesMontree = false;
 
     private static boolean isOkKey(int code) {
         return code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER
@@ -2602,9 +2605,8 @@ public class NativePlayerActivity extends AppCompatActivity {
         cancelRecovery();
         timeoutHandler.removeCallbacks(timeoutRunnable);
         if (auto) {
-            // Sans quoi les commandes s'affichent pendant le chargement et
-            // prennent les flèches, qui doivent servir à reculer encore.
-            playerView.setControllerAutoShow(false);
+            // Affichées, les commandes prendraient les flèches, qui doivent
+            // servir à reculer encore.
             playerView.hideController();
         }
         localPlayer.stop();
@@ -2682,9 +2684,6 @@ public class NativePlayerActivity extends AppCompatActivity {
             differe.arreter();
             differe = null;
             differeCourant = null;
-            if (playerView != null) {
-                playerView.setControllerAutoShow(true);
-            }
         }
         majDiffere();
     }
