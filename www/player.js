@@ -1893,6 +1893,7 @@
         playlistId: global.Store.getActivePlaylistId(), url: url, name: title || '',
         epgKey: opts.epgKey || '', logo: opts.logo || ''
       });
+      if (global.AppZap && global.AppZap.chaineOuverte) global.AppZap.chaineOuverte();
     } catch (e) {}
   }
 
@@ -1908,9 +1909,19 @@
     return texteMaintenantEnsuite(epg);
   }
 
+  function chaineZappee(url) {
+    var list = (global.AppZap && global.AppZap.list()) || [];
+    for (var i = 0; i < list.length; i++) if (list[i].url === url || vivante(list[i].url) === url) return list[i];
+    return null;
+  }
   function pushNativeInfo(plugin) {
     if (!plugin.setInfo) return;
-    plugin.setInfo({ text: nativeProgramText(originalUrl) }).catch(function () {});
+    var c = chaineZappee(originalUrl), App = global.AppZap;
+    plugin.setInfo({
+      text: nativeProgramText(originalUrl),
+      // « Reprendre au début » dans le menu du lecteur natif.
+      revoir: !!(currentIsLive && App && App.revoirPossible && App.revoirPossible(originalUrl, c && c.epgKey, (c && c.name) || originalTitle))
+    }).catch(function () {});
   }
 
   // Le programme affiché en bas de l'écran natif est rafraîchi comme celui du
@@ -1939,6 +1950,18 @@
       currentLogo = (item && item.logo) || '';
       memoriserChaine(info.url, originalTitle, { live: true, epgKey: item && item.epgKey, logo: currentLogo });
       pushNativeInfo(plugin);
+    });
+    // Mini-guide : le lecteur natif demande les programmes des lignes qu'il
+    // affiche, le guide TV n'existant que dans la page.
+    plugin.addListener('guide', function (info) {
+      if (!info || !plugin.programmes) return;
+      plugin.programmes({ items: NatifPont.programmes(info.items) }).catch(function () {});
+    });
+    plugin.addListener('revoir', function (info) {
+      var u = (info && info.url) || originalUrl, c = chaineZappee(u), App = global.AppZap;
+      clearInterval(nativeInfoTimer);
+      // L'écran natif se referme d'abord : il n'y en a jamais deux à la fois.
+      if (App && App.revoir) setTimeout(function () { App.revoir(u, c && c.epgKey, (c && c.name) || originalTitle, c && c.logo); }, 500);
     });
     plugin.addListener('closed', function () {
       clearInterval(nativeInfoTimer);

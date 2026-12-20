@@ -192,7 +192,22 @@
     var d = lsGet(K_DERNIERE, null);
     return d && d.url && (!playlistId || d.playlistId === playlistId) ? d : null;
   }
-  function setDerniereChaine(d) { return lsSet(K_DERNIERE, d); }
+  function setDerniereChaine(d) {
+    ajouterRecente(d);
+    return lsSet(K_DERNIERE, d);
+  }
+  // Dernières chaînes regardées, la plus récente d'abord (rangée de l'accueil).
+  var K_RECENTES = 'iptv:chainesRecentes', MAX_RECENTES = 12;
+  function getRecentes(playlistId) {
+    return lsGet(K_RECENTES, []).filter(function (d) { return d && d.url && (!playlistId || d.playlistId === playlistId); });
+  }
+  function ajouterRecente(d) {
+    if (!d || !d.url) return;
+    var autres = lsGet(K_RECENTES, []).filter(function (x) { return x && x.url !== d.url; });
+    // La limite vaut par playlist : changer de playlist ne vide pas l'autre.
+    var gardees = 0;
+    lsSet(K_RECENTES, [d].concat(autres).filter(function (x) { return x.playlistId !== d.playlistId || ++gardees <= MAX_RECENTES; }).slice(0, 60));
+  }
   // Son en arrière-plan : écran verrouillé pendant un direct (téléphone),
   // le son continue.
   var K_FOND_SONORE = 'iptv:fondSonore';
@@ -398,7 +413,7 @@
     getParentalPin: getParentalPin, setParentalPin: setParentalPin,
     groupesDe: groupesDe, setGroupe: setGroupe,
     getLecteurNatif: getLecteurNatif, setLecteurNatif: setLecteurNatif,
-    getDerniereChaine: getDerniereChaine, setDerniereChaine: setDerniereChaine,
+    getDerniereChaine: getDerniereChaine, getRecentes: getRecentes, setDerniereChaine: setDerniereChaine,
     getReprendreChaine: getReprendreChaine, setReprendreChaine: setReprendreChaine,
     getFondSonore: getFondSonore, setFondSonore: setFondSonore, deplacerFavori: deplacerFavori,
     getGuideAvecProgramme: getGuideAvecProgramme, setGuideAvecProgramme: setGuideAvecProgramme,

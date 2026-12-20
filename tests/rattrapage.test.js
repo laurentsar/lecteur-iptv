@@ -1,0 +1,41 @@
+/* Archives du fournisseur : quand proposer « Revoir », et quelle adresse. */
+const R = require('../www/rattrapage.js');
+global.AppZap = { epgNow: (k, n) => n === 'TF1' ? { now: { titre: 'JT', start: 1, stop: 2 }, next: null } : null };
+const Pont = require('../www/natif-pont.js');
+let ok = 0, ko = 0;
+function est(nom, a, b) { if (a === b) { ok++; console.log('  ✓ ' + nom); } else { ko++; console.log('  ✗ ' + nom + '\n      obtenu  ' + a + '\n      attendu ' + b); } }
+const T = Date.UTC(2026, 6, 10, 19, 0, 0), H = 3600000;
+const prog = { titre: 'Film', start: T - 2 * H, stop: T - H };            // 17:00 → 18:00 UTC
+const u = 'http://serveur.test:81/live/abonne-test/code-test/42.m3u8';
+est('chaîne sans archive : rien', R.possible(u, prog, T), false);
+R.noterXtream(u, { tv_archive: 0, tv_archive_duration: 7 });
+est('tv_archive = 0 : rien', R.possible(u, prog, T), false);
+R.noterXtream(u, { tv_archive: 1, tv_archive_duration: '3' });
+est('archive de 3 jours : proposé', R.possible(u, prog, T), true);
+est('émission à venir : non', R.possible(u, { start: T + H, stop: T + 2 * H }, T), false);
+est('plus vieux que l’archive : non', R.possible(u, { start: T - 80 * H, stop: T - 79 * H }, T), false);
+R.reglerHorloge({ timezone: 'Europe/Madrid' });
+est('Xtream, heure d’été du serveur', R.adresse(u, prog, T), 'http://serveur.test:81/timeshift/abonne-test/code-test/65/2026-07-10:19-00/42.ts');
+const hiver = { start: Date.UTC(2026, 0, 10, 23, 30), stop: Date.UTC(2026, 0, 11, 0, 30) };
+est('Xtream, hiver et changement de jour', R.adresse(u, hiver, hiver.stop + H), 'http://serveur.test:81/timeshift/abonne-test/code-test/65/2026-01-11:00-30/42.ts');
+R.reglerHorloge({ timezone: 'Nimporte/Quoi', timestamp_now: T / 1000 + 20, time_now: '2026-07-10 22:00:00' });
+est('fuseau inconnu : écart constaté (+3 h)', R.adresse(u, prog, T), 'http://serveur.test:81/timeshift/abonne-test/code-test/65/2026-07-10:20-00/42.ts');
+const c = 'http://serveur.test/abonne-test/code-test/42.ts';
+R.noterXtream(c, { tv_archive: 1, tv_archive_duration: 1 });
+est('adresse courte sans /live/', R.adresse(c, prog, T), 'http://serveur.test/timeshift/abonne-test/code-test/65/2026-07-10:20-00/42.ts');
+const d = Math.floor(prog.start / 1000), n = T / 1000;
+R.noterM3u('http://a/x.m3u8', { catchup: 'shift', 'catchup-days': '2' });
+est('M3U shift', R.adresse('http://a/x.m3u8', prog, T), `http://a/x.m3u8?utc=${d}&lutc=${n}`);
+R.noterM3u('http://a/y', { catchup: 'append', 'catchup-days': '2', 'catchup-source': '?start={utc}&dur={duration:60}' });
+est('M3U append', R.adresse('http://a/y', prog, T), `http://a/y?start=${d}&dur=60`);
+R.noterM3u('http://a/z', { catchup: 'default', 'catchup-days': '2', 'catchup-source': 'http://b/z-${start}-${end}.ts' });
+est('M3U default', R.adresse('http://a/z', prog, T), `http://b/z-${d}-${d + 3600}.ts`);
+R.noterM3u('http://a/n', { 'tvg-rec': '0' });
+est('M3U tvg-rec=0 : rien', R.possible('http://a/n', prog, T), false);
+global.AppUrlVivante = x => x.replace('serveur.test:81', 'secours.test');
+est('adresse de secours renvoyée par le lecteur natif', R.possible(u.replace('serveur.test:81', 'secours.test'), prog, T), true);
+const p = Pont.programmes([{ url: 'a', name: 'TF1' }, { url: 'b', name: 'Inconnue' }]);
+est('mini-guide : programme trouvé', p[0].titre + p[0].fin, 'JT2');
+est('mini-guide : chaîne sans programme renvoyée vide', p[1].url + p[1].titre, 'b');
+console.log(`\n=== ${ok} réussis, ${ko} échoués ===`);
+process.exit(ko ? 1 : 0);

@@ -85,7 +85,18 @@
     byNumberPartout: function (num) { return chaineParNumero(num); },
     // Pour le lecteur natif (voir l'évènement « number » dans player.js).
     catalogue: function () { return catalogueNumerote(); },
-    setListe: function (items) { setZapList(items); }
+    setListe: function (items) { setZapList(items); },
+    // Une chaîne vient d'être ouverte : la rangée « Dernières chaînes » suit.
+    chaineOuverte: function () { setTimeout(function () { if (isTabActive('accueil')) majAccueil(); }, 400); },
+    // Émission en cours reprise au début, depuis le lecteur natif.
+    revoirPossible: function (url, epgKey, name) {
+      var e = window.AppZap.epgNow(epgKey, name);
+      return !!(e && e.now && Rattrapage.possible(url, e.now));
+    },
+    revoir: function (url, epgKey, name, logo) {
+      var e = window.AppZap.epgNow(epgKey, name);
+      if (e && e.now) revoirEmission({ url: url, name: name, epgKey: epgKey, logo: logo }, e.now);
+    }
   };
 
   // Menus du cinéma VR (vr.html les appelle par window.opener) :
@@ -314,7 +325,7 @@
     if (panel.id === 'tab-direct' && estAtv()) return bouquetActifTv();
     // Une tuile d'abord ; à défaut seulement (liste encore vide), un filtre.
     var found = pick(panel.querySelectorAll('.scene3d')) ||
-      pick(panel.querySelectorAll('.carte')) ||
+      pick(panel.querySelectorAll('.now-ligne, .carte')) ||
       pick(panel.querySelectorAll('.guide-chan')) ||
       pick(panel.querySelectorAll('.chip, .version-item')) ||
       // Les Réglages n'ont ni tuile ni filtre : leur contenu, ce sont les
@@ -595,6 +606,8 @@
     state.shown = { direct: PAGE_SIZE, films: PAGE_SIZE, series: PAGE_SIZE, guide: GUIDE_PAGE, radio: PAGE_SIZE };
     state.guideDayOffset = 0;
     state.searchCache = {};
+    Rattrapage.oublier();
+    state.archivesPretes = false;
     state.xtreamAllDirectCache = null;
     state.bouquetsAllCountries = false;
     state.abonnement = null; state.abonnementFin = null;
@@ -787,6 +800,9 @@
       state.epgDebug = { url: url, channelCount: Object.keys(map).length, leger: leger };
       if (isTabActive('direct')) renderKind('direct');
       if (isTabActive('guide')) renderGuide(false);
+      if (isTabActive('accueil')) majAccueil();
+      if (isTabActive('maliste')) majListe('listeFavoris', renderFavoris);
+      preparerArchives();
     }).catch(function (err) {
       if (timedOut) return; // délai déjà traité
       clearTimeout(timeoutId);
@@ -812,9 +828,41 @@
     }).catch(function () { return []; });
   }
 
+  // Les favoris enregistrés avant la v3.22 n'ont pas de clé de guide : celle
+  // d'un compte Xtream est le numéro du flux, sinon le nom de la chaîne suffit.
+  function cleEpg(item) { return item.epgKey || (item.streamId != null ? String(item.streamId) : null); }
   function nowNextFor(item) {
-    if (!state.epgMap || (!item.epgKey && !item.name)) return null;
-    return Epg.nowNext(state.epgMap, item.epgKey, item.name);
+    if (!state.epgMap || (!cleEpg(item) && !item.name)) return null;
+    return Epg.nowNext(state.epgMap, cleEpg(item), item.name);
+  }
+
+  /* Archives du fournisseur (bouton « Revoir »), une fois le guide chargé.
+   * Compte Xtream : déjà notées avec les chaînes. M3U : attributs catchup, et
+   * si la playlist vient d'un panel Xtream, la liste des chaînes de ce panel,
+   * seul endroit où les archives sont indiquées. */
+  function preparerArchives() {
+    var pl = state.playlist;
+    if (!pl || pl.type !== 'm3u' || state.archivesPretes || !state.m3uData) return;
+    state.archivesPretes = true;
+    var items = state.m3uData.items || [];
+    items.forEach(function (it) { if (it.archive) Rattrapage.noterM3u(it.url, it.archive); });
+    var cfg = Xtream.cfgFromM3uUrl(pl.m3uUrl);
+    if (!cfg) return;
+    Xtream.liveStreams(cfg).then(function (liste) {
+      if (state.playlist !== pl || !Array.isArray(liste)) return;
+      var parId = {};
+      liste.forEach(function (x) { if (Number(x.tv_archive) === 1) parId[x.stream_id] = x; });
+      items.forEach(function (it) {
+        var m = it.kind === 'live' && /\/(\d+)(?:\.\w+)?(?:\?.*)?$/.exec(it.url || '');
+        if (m && parId[m[1]]) Rattrapage.noterXtream(it.url, parId[m[1]]);
+      });
+    }).catch(function () { /* pas d'API : pas de bouton « Revoir » */ });
+  }
+
+  function revoirEmission(item, prog) {
+    var lien = Rattrapage.adresse(item.url, prog);
+    if (!lien) { toast('Cette émission n’est plus disponible chez le fournisseur.'); return; }
+    Player.open(lien, prog.titre + ' · ' + item.name, { live: false, logo: item.logo });
   }
 
   function epgBadge(item) {
@@ -867,8 +915,10 @@
       return list.map(function (s) {
         if (kindKey === 'direct') {
           var groupLabel = catLabel[s.category_id] || '';
+          var adresse = Xtream.streamUrl(cfg, 'live', s.stream_id, 'm3u8');
+          Rattrapage.noterXtream(adresse, s);
           return { key: 'xt:live:' + pl.id + ':' + s.stream_id, kind: /radio/i.test(groupLabel) ? 'radio' : 'direct', name: s.name,
-            logo: s.stream_icon, group: groupLabel, url: Xtream.streamUrl(cfg, 'live', s.stream_id, 'm3u8'),
+            logo: s.stream_icon, group: groupLabel, url: adresse,
             streamId: s.stream_id, epgKey: String(s.stream_id), epgId: s.epg_channel_id || '',
             chno: s.num != null ? String(s.num) : '' };
         }
@@ -1191,7 +1241,7 @@
     }
     card.appendChild(body);
 
-    if (item.url) {
+    if (item.url && !opts.sansFavori) {
       var star = el('button', 'carte-star', Store.isFavori(item.key) ? '★' : '☆');
       star.setAttribute('aria-label', 'Favori');
       // Hors du parcours D-pad : sur la télé, l'étoile obligeait à un arrêt
@@ -1200,7 +1250,7 @@
       // même travail à la télécommande.
       star.tabIndex = -1;
       function toggleFavori() {
-        var justAdded = Store.toggleFavori({ key: item.key, kind: item.kind, name: item.name, logo: item.logo, group: item.group, url: item.url, streamId: item.streamId });
+        var justAdded = Store.toggleFavori({ key: item.key, kind: item.kind, name: item.name, logo: item.logo, group: item.group, url: item.url, streamId: item.streamId, epgKey: item.epgKey || null });
         star.textContent = justAdded ? '★' : '☆';
         toast(justAdded ? '★ ' + item.name + ' ajouté aux favoris' : '☆ ' + item.name + ' retiré des favoris');
         if (isTabActive('maliste')) renderFavoris();
@@ -2157,9 +2207,16 @@
 
     var box = $id('progModalActions');
     box.innerHTML = '';
-    progAction(box, '▶ Regarder ' + item.name, function () {
-      Player.open(item.url, item.name, { live: true, epgKey: item.epgKey, logo: item.logo });
-    }, true);
+    var revoir = Rattrapage.possible(item.url, prog);
+    function boutonDirect(primaire) {
+      progAction(box, (aVenir || enCours ? '▶ Regarder ' : '▶ Direct : ') + item.name, function () {
+        Player.open(item.url, item.name, { live: true, epgKey: item.epgKey, logo: item.logo });
+      }, primaire);
+    }
+    // Émission passée : la revoir d'abord. En cours : le direct d'abord.
+    if (!revoir || enCours) boutonDirect(true);
+    if (revoir) progAction(box, enCours ? '⏮ Reprendre au début' : '⏮ Revoir cette émission', function () { revoirEmission(item, prog); }, !enCours);
+    if (revoir && !enCours) boutonDirect(false);
 
     if (Recorder.isAvailable()) {
       if (enCours) {
@@ -2768,7 +2825,7 @@
     if (ordreFavoris) { renderOrdreFavoris(container, favs); return; }
     favs.forEach(function (item) {
       var isFilm = item.kind === 'films' || item.kind === 'vod';
-      container.appendChild(card(item, isFilm ? { onOpen: openFilm } : {}));
+      container.appendChild(card(item, isFilm ? { onOpen: openFilm } : { epgBadge: epgBadge }));
     });
   }
 
@@ -2790,7 +2847,42 @@
     container.appendChild(tete);
   }
 
+  /* Redessine une liste sans faire perdre sa place à la télécommande : le
+   * guide arrive après coup, et ajoute une rangée au-dessus du focus. */
+  function majListe(id, dessiner) {
+    var boite = $id(id), ae = document.activeElement;
+    var dedans = ae && boite.contains(ae), cle = dedans && ae.dataset.cle;
+    var rang = dedans ? Array.prototype.indexOf.call(ae.parentNode.children, ae) : -1, haut = window.scrollY;
+    dessiner();
+    if (!dedans) return;
+    // Personne n'a encore touché la télécommande : départ en haut de page.
+    if (!userActed) { scheduleStartFocus(); return; }
+    var cible = cle ? Array.prototype.find.call(boite.querySelectorAll('[data-cle]'), function (c) { return c.dataset.cle === cle; })
+      : boite.children[rang];
+    if (!cible) { scheduleStartFocus(); return; }
+    cible.focus({ preventScroll: true });
+    window.scrollTo(0, haut);
+    if (cible.scrollIntoView) cible.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+  function majAccueil() { majListe('accueil', renderAccueil); }
+
+  // Le guide n'était chargé qu'en ouvrant Direct ou Guide : l'accueil restait
+  // sans programmes. Un peu après l'affichage, pour ne pas ralentir le départ.
+  function guidePourAccueil() {
+    setTimeout(function () {
+      var pl = state.playlist;
+      if (!pl || state.epgMap || state.epgLoading || !isTabActive('accueil')) return;
+      if (pl.type === 'm3u') ensureM3uLoaded().then(kickEpg).catch(function () {});
+      else kickEpg();
+    }, 2500);
+  }
+  // Barres d'avancement et changements d'émission.
+  setInterval(function () {
+    if (!document.hidden && state.epgMap && isTabActive('accueil') && !(Player.isOpen && Player.isOpen())) majAccueil();
+  }, 60000);
+
   function renderAccueil() {
+    guidePourAccueil();
     var container = $id('accueil');
     container.innerHTML = '';
     var playlists = Store.getPlaylists();
@@ -2842,6 +2934,43 @@
       container.appendChild(card1);
     }
 
+    var favs = Store.getFavoris().filter(function (f) { return !isHiddenChannel(f.name); });
+    var recentes = state.playlist ? Store.getRecentes(state.playlist.id).filter(function (f) { return !isHiddenChannel(f.name); }) : [];
+
+    // ---- En ce moment : l'émission en cours sur les dernières chaînes
+    // regardées et les favorites. N'apparaît que si le guide est chargé ET
+    // qu'il a quelque chose à dire ; majAccueil() la pose à son arrivée.
+    if (state.epgMap) {
+      var vues = {}, maintenant = [];
+      favs.filter(function (f) { return f.kind === 'direct' || f.kind === 'live'; }).concat(recentes).forEach(function (f) {
+        if (maintenant.length >= 6 || vues[f.url]) return;
+        var info = nowNextFor(f);
+        if (info && info.now) { vues[f.url] = true; maintenant.push({ fav: f, prog: info.now }); }
+      });
+      if (maintenant.length) {
+        sectionAccueil(container, '🔴 En ce moment', 'Guide ›', function () { goTab('guide'); });
+        var listeNow = el('div', 'now-liste');
+        maintenant.forEach(function (m) {
+          var l = ligneMaintenant(m.fav, m.prog);
+          l.dataset.cle = 'now|' + m.fav.url;
+          listeNow.appendChild(l);
+        });
+        container.appendChild(listeNow);
+      }
+    }
+
+    // ---- Dernières chaînes regardées.
+    if (recentes.length) {
+      sectionAccueil(container, '🕘 Dernières chaînes');
+      var grilleRec = el('div', 'rangee-h');
+      recentes.slice(0, 8).forEach(function (d) {
+        var cr = card({ key: 'recente:' + d.url, kind: 'direct', name: d.name, url: d.url, logo: d.logo, epgKey: d.epgKey }, { epgBadge: epgBadge, sansFavori: true });
+        cr.dataset.cle = 'rec|' + d.url;
+        grilleRec.appendChild(cr);
+      });
+      container.appendChild(grilleRec);
+    }
+
     // ---- Reprendre : films et épisodes laissés en cours de route. La
     // position était déjà mémorisée (Store.setProgress depuis le lecteur),
     // mais elle ne se voyait que sous forme de barre sur une vignette, à
@@ -2857,7 +2986,6 @@
     }
 
     // ---- Favoris : de vraies cartes, ouvrables d'un geste.
-    var favs = Store.getFavoris().filter(function (f) { return !isHiddenChannel(f.name); });
     sectionAccueil(container, '⭐ Favoris', favs.length > 8 ? 'Tout voir ›' : null, function () { goTab('maliste'); });
     if (!favs.length) {
       container.appendChild(el('div', 'hint', 'Aucun favori — touche ☆ sur une carte, ou appui long à la télécommande.'));
@@ -2865,29 +2993,11 @@
       var grilleFav = el('div', 'rangee-h');
       favs.slice(0, 8).forEach(function (f) {
         var isFilm = f.kind === 'films' || f.kind === 'vod';
-        grilleFav.appendChild(card(f, isFilm ? { onOpen: openFilm } : {}));
+        var cf = card(f, isFilm ? { onOpen: openFilm } : { epgBadge: epgBadge });
+        cf.dataset.cle = 'fav|' + f.key;
+        grilleFav.appendChild(cf);
       });
       container.appendChild(grilleFav);
-    }
-
-    // ---- En ce moment : l'émission en cours sur les chaînes favorites.
-    // N'apparaît que si le guide est chargé ET qu'il a quelque chose à dire.
-    if (state.epgMap) {
-      var chainesFav = favs.filter(function (f) { return f.kind === 'direct' || f.kind === 'live'; });
-      var maintenant = [];
-      chainesFav.forEach(function (f) {
-        if (maintenant.length >= 6) return;
-        var info = Epg.nowNext(state.epgMap, f.epgKey || null, f.name);
-        if (info && info.now) maintenant.push({ fav: f, prog: info.now });
-      });
-      if (maintenant.length) {
-        sectionAccueil(container, '🔴 En ce moment', 'Guide ›', function () { goTab('guide'); });
-        var listeNow = el('div', 'now-liste');
-        maintenant.forEach(function (m) {
-          listeNow.appendChild(ligneMaintenant(m.fav, m.prog));
-        });
-        container.appendChild(listeNow);
-      }
     }
   }
 
@@ -3463,6 +3573,7 @@
     var id = pl.id;
     Xtream.auth(cfg).then(function (r) {
       if (!state.playlist || state.playlist.id !== id || !r || !r.user_info) return;
+      Rattrapage.reglerHorloge(r.server_info);
       var info = r.user_info, a = null;
       var exp = Number(info.exp_date) * 1000;
       if (String(info.auth) === '0') {

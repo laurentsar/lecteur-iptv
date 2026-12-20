@@ -66,7 +66,18 @@
     Store.setProgress(info.url, { position: position, duration: duree, title: titre });
   }
 
-  var NatifPont = { payload: payload, progression: progression };
+  // Émission en cours et suivante de chaque chaîne demandée par le mini-guide.
+  // Une chaîne sans programme est renvoyée vide : elle n'est pas redemandée.
+  function programmes(items) {
+    return (items || []).map(function (it) {
+      var e = global.AppZap && global.AppZap.epgNow ? global.AppZap.epgNow(it.epgKey || null, it.name) : null;
+      var n = (e && e.now) || null, s = (e && e.next) || null;
+      return { url: it.url, titre: n ? n.titre || '' : '', debut: n ? n.start : 0, fin: n ? n.stop : 0,
+        suivant: s ? s.titre || '' : '', suivantDebut: s ? s.start : 0 };
+    });
+  }
+
+  var NatifPont = { payload: payload, progression: progression, programmes: programmes };
   global.NatifPont = NatifPont;
   if (typeof module !== 'undefined' && module.exports) module.exports = NatifPont;
 })(typeof window !== 'undefined' ? window : globalThis);

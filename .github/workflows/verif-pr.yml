@@ -23,3 +23,7 @@ jobs:
       - run: npm test
       # javac est fourni par l'image ubuntu-latest (JDK 17).
       - run: python3 ci/verif_java.py "$RUNNER_TEMP/verif-java"
+      # Pause du direct : enregistreur essayé contre un faux serveur IPTV.
+      - run: |
+          javac -encoding UTF-8 -d "$RUNNER_TEMP/essai" native/lecteur/DirectDiffere.java native/lecteur/test/*.java
+          java -cp "$RUNNER_TEMP/essai" com.laurent.iptvlecteur.EssaiDirectDiffere

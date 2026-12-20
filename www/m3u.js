@@ -86,6 +86,10 @@
           groupTitle: attrs['group-title'] || 'Sans groupe',
           name: afterComma || attrs['tvg-name'] || 'Sans nom'
         };
+        // Archives de la chaîne (revoir une émission) : voir rattrapage.js.
+        ['catchup', 'catchup-type', 'catchup-days', 'catchup-source', 'timeshift', 'tvg-rec'].forEach(function (n) {
+          if (attrs[n]) (pending.archive = pending.archive || {})[n] = attrs[n];
+        });
       } else if (line.indexOf('#') === 0) {
         continue; // autre directive M3U (#EXTGRP, #EXTVLCOPT, ...) ignorée
       } else if (pending) {

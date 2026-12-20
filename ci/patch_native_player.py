@@ -136,12 +136,14 @@ public class NativePlayerPlugin extends Plugin {
     @PluginMethod
     public void setInfo(PluginCall call) {
         final String text = call.getString("text", "");
+        final boolean revoir = call.getBoolean("revoir", false);
         final NativePlayerActivity activity = NativePlayerActivity.current();
         if (activity != null) {
             activity.runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
                     activity.setProgramInfo(text);
+                    activity.setRevoirPossible(revoir);
                 }
             });
         }
@@ -190,6 +192,65 @@ public class NativePlayerPlugin extends Plugin {
             });
         }
         call.resolve();
+    }
+
+    // Mini-guide : programmes des chaînes affichées, demandés à la page (le
+    // guide TV n'existe que là) ; elle répond par programmes().
+    static void notifyGuide(List<NativePlayerActivity.Channel> chaines) {
+        if (instance == null) {
+            return;
+        }
+        JSArray items = new JSArray();
+        for (NativePlayerActivity.Channel c : chaines) {
+            JSObject o = new JSObject();
+            o.put("url", c.url);
+            o.put("name", c.name);
+            o.put("epgKey", c.epgKey);
+            items.put(o);
+        }
+        JSObject data = new JSObject();
+        data.put("items", items);
+        instance.notifyListeners("guide", data);
+    }
+
+    @PluginMethod
+    public void programmes(PluginCall call) {
+        final java.util.Map<String, MiniGuide.Programme> recus = new java.util.HashMap<>();
+        JSArray items = call.getArray("items");
+        for (int i = 0; items != null && i < items.length(); i++) {
+            JSONObject o = items.optJSONObject(i);
+            if (o == null) {
+                continue;
+            }
+            MiniGuide.Programme p = new MiniGuide.Programme();
+            p.titre = o.optString("titre", "");
+            p.debut = o.optLong("debut", 0);
+            p.fin = o.optLong("fin", 0);
+            p.suivant = o.optString("suivant", "");
+            p.suivantDebut = o.optLong("suivantDebut", 0);
+            recus.put(o.optString("url", ""), p);
+        }
+        final NativePlayerActivity activity = NativePlayerActivity.current();
+        if (activity != null) {
+            activity.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    activity.recevoirProgrammes(recus);
+                }
+            });
+        }
+        call.resolve();
+    }
+
+    // « Reprendre au début » : la page connaît l'adresse de l'archive, elle
+    // rouvre l'émission après la fermeture de l'écran natif.
+    static void notifyRevoir(String url) {
+        if (instance == null) {
+            return;
+        }
+        JSObject data = new JSObject();
+        data.put("url", url);
+        instance.notifyListeners("revoir", data);
     }
 
     // Écran natif refermé : la page arrête de pousser l'EPG (rien ne
@@ -616,6 +677,10 @@ public class NativePlayerActivity extends AppCompatActivity {
         }
         // Relance du décodage à la même position : vide les décodeurs, sans
         // recharger le flux.
+        if (enDiffere) {
+            allerA(positionDiffere());
+            return;
+        }
         localPlayer.seekTo(localPlayer.getCurrentPosition());
     }
 
@@ -645,6 +710,10 @@ public class NativePlayerActivity extends AppCompatActivity {
         // Sur un direct, reprendre à l'ancienne position n'a aucun sens : elle
         // est probablement sortie de la fenêtre que le serveur garde encore.
         // On repart du bord direct.
+        if (enDiffere) {
+            allerA(positionDiffere());
+            return;
+        }
         if (isLiveStream()) {
             p.seekToDefaultPosition();
         }
@@ -702,6 +771,18 @@ public class NativePlayerActivity extends AppCompatActivity {
         return getSharedPreferences("player", MODE_PRIVATE).getBoolean("audioCompat", false);
     }
 
+    private static final int DEPART_HLS_MS = 1500;
+    private static final int DEPART_TS_MS = 2500;
+    private static final int APRES_GEL_MS = 6000;
+    private static final int APRES_GELS_MS = 15000;
+    // Lus par le fil de lecture d'ExoPlayer.
+    private volatile int gelsChaine = 0;
+    private volatile boolean fluxHls = false;
+
+    private static boolean estHls(String url) {
+        return url != null && url.toLowerCase(java.util.Locale.ROOT).contains(".m3u8");
+    }
+
     private ExoPlayer buildLocalPlayer() {
         boolean compat = audioCompat();
         DefaultRenderersFactory renderersFactory = compat
@@ -731,16 +812,32 @@ public class NativePlayerActivity extends AppCompatActivity {
         // rapide. La sélection adaptative de piste (ABR) reste celle
         // d'ExoPlayer par défaut pour les sources HLS/DASH multi-débits.
         //
-        // Direct : un flux en direct arrive au rythme de la lecture, la
-        // réserve ne grossit donc jamais après le démarrage — toute la marge
-        // contre les gels se constitue AVANT de lancer l'image. 8 s au départ
-        // (au lieu de 2,5), 15 s après un gel : quelques secondes de plus au
-        // zapping, beaucoup moins d'images figées sur un serveur IPTV qui
-        // livre par à-coups. Le seuil en durée prime sur la taille mémoire.
-        DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
-                .setBufferDurationsMs(30000, isLive ? 120000 : 90000, isLive ? 8000 : 2500, 15000)
-                .setPrioritizeTimeOverSizeThresholds(true)
-                .build();
+        // Direct : l'image d'abord. Attendre 8 s de réserve avant de la montrer
+        // rendait chaque changement de chaîne interminable (constaté sur le
+        // Player POP : chaînes quittées avant même de s'afficher). En HLS la
+        // réserve se remplit toute seule derrière, le serveur gardant les
+        // dernières dizaines de secondes ; en TS brut elle arrive au rythme de
+        // la lecture, d'où un départ un peu plus prudent. La marge ne revient
+        // que pour une chaîne qui gèle vraiment : 6 s après un premier gel,
+        // 15 s à partir du deuxième.
+        androidx.media3.exoplayer.LoadControl loadControl = new DefaultLoadControl(
+                new androidx.media3.exoplayer.upstream.DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
+                30000, isLive ? 120000 : 90000, isLive ? DEPART_TS_MS : 2500, isLive ? APRES_GEL_MS : 15000,
+                DefaultLoadControl.DEFAULT_TARGET_BUFFER_BYTES, true, 0, false) {
+            @Override
+            public boolean shouldStartPlayback(Parameters p) {
+                if (isLive) {
+                    long reserveMs = p.bufferedDurationUs / 1000;
+                    if (p.rebuffering && gelsChaine >= 2) {
+                        return reserveMs >= APRES_GELS_MS;
+                    }
+                    if (!p.rebuffering && fluxHls) {
+                        return reserveMs >= DEPART_HLS_MS;
+                    }
+                }
+                return super.shouldStartPlayback(p);
+            }
+        };
         // WAKE_MODE_NETWORK : verrou wifi « haute performance » tenu pendant
         // la lecture. Sans lui, beaucoup de TV et boîtiers mettent leur puce
         // wifi en économie d'énergie quand rien ne touche l'écran : débit en
@@ -975,6 +1072,7 @@ public class NativePlayerActivity extends AppCompatActivity {
     private static final class FabriqueSources implements androidx.media3.exoplayer.source.MediaSource.Factory {
         private final androidx.media3.exoplayer.source.DefaultMediaSourceFactory defaut;
         private final androidx.media3.exoplayer.hls.HlsMediaSource.Factory hls;
+        private final androidx.media3.extractor.DefaultExtractorsFactory extracteurs;
 
         FabriqueSources(android.content.Context context) {
             // Délais réseau élargis : un serveur IPTV qui marque une pause de
@@ -988,7 +1086,7 @@ public class NativePlayerActivity extends AppCompatActivity {
                             .setAllowCrossProtocolRedirects(true);
             androidx.media3.datasource.DataSource.Factory donnees =
                     new androidx.media3.datasource.DefaultDataSource.Factory(context, http);
-            androidx.media3.extractor.DefaultExtractorsFactory extracteurs =
+            extracteurs =
                     new androidx.media3.extractor.DefaultExtractorsFactory().setTsExtractorFlags(
                             androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS);
             defaut = new androidx.media3.exoplayer.source.DefaultMediaSourceFactory(donnees, extracteurs);
@@ -1022,6 +1120,16 @@ public class NativePlayerActivity extends AppCompatActivity {
         @Override
         public androidx.media3.exoplayer.source.MediaSource createMediaSource(MediaItem mediaItem) {
             MediaItem.LocalConfiguration local = mediaItem.localConfiguration;
+            DirectDiffere differe = differeCourant;
+            if (local != null && differe != null && SourceDifferee.SCHEMA.equals(local.uri.getScheme())) {
+                return new androidx.media3.exoplayer.source.ProgressiveMediaSource.Factory(
+                        SourceDifferee.fabrique(differe), extracteurs)
+                        // Aucun nouvel essai interne : il repartirait du début
+                        // de l'extrait. reconnectNow() reprend, lui, à l'instant.
+                        .setLoadErrorHandlingPolicy(
+                                new androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(0))
+                        .createMediaSource(mediaItem);
+            }
             if (local != null && androidx.media3.common.util.Util.inferContentTypeForUriAndMimeType(
                     local.uri, local.mimeType) == C.CONTENT_TYPE_HLS) {
                 return hls.createMediaSource(mediaItem);
@@ -1033,6 +1141,7 @@ public class NativePlayerActivity extends AppCompatActivity {
     // Reconstruit le lecteur local avec le nouveau mode, sur la même chaîne.
     private void setAudioCompat(boolean on, boolean auto) {
         getSharedPreferences("player", MODE_PRIVATE).edit().putBoolean("audioCompat", on).apply();
+        arreterDiffere();
         ExoPlayer ancien = localPlayer;
         boolean actif = playerView.getPlayer() == ancien;
         localPlayer = buildLocalPlayer();
@@ -1216,7 +1325,11 @@ public class NativePlayerActivity extends AppCompatActivity {
                 everReady = true;
                 statusView.setVisibility(View.GONE);
             } else if (state == Player.STATE_BUFFERING) {
-                if (everReady && !userPaused && compterGel()) {
+                if (everReady && !userPaused && !enDiffere) {
+                    gelsChaine++;
+                }
+                // En différé, chaque saut recharge : ce n'est pas un gel.
+                if (everReady && !userPaused && !enDiffere && compterGel()) {
                     return;
                 }
                 reconnectHandler.removeCallbacks(stallRunnable);
@@ -1250,7 +1363,15 @@ public class NativePlayerActivity extends AppCompatActivity {
                 if (userPaused) {
                     cancelRecovery();
                     statusView.setVisibility(View.GONE);
+                    // Pause voulue d'un direct : la suite est enregistrée.
+                    if (!arretSysteme && everReady && !enDiffere) {
+                        demarrerDiffere(0, false);
+                    }
+                } else if (differe != null && !enDiffere && !differeAuto) {
+                    // Lecture redemandée avant la première image enregistrée.
+                    revenirAuDirect();
                 }
+                majDiffere();
             }
         }
     };
@@ -1306,6 +1427,7 @@ public class NativePlayerActivity extends AppCompatActivity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
         mediaUrl = getIntent().getStringExtra("url");
+        fluxHls = estHls(mediaUrl);
         String title = getIntent().getStringExtra("title");
         mediaTitle = title == null ? "" : title;
         isLive = getIntent().getBooleanExtra("live", false);
@@ -1406,6 +1528,12 @@ public class NativePlayerActivity extends AppCompatActivity {
         statusView = findViewById(R.id.playerStatusText);
         playerView = findViewById(R.id.playerView);
         applyTvOverscanSafeMargin();
+        // L'image reste à l'écran pendant une pause du direct : le lecteur est
+        // alors arrêté pour rendre sa connexion au fournisseur.
+        playerView.setKeepContentOnPlayerReset(true);
+        miniGuide = new MiniGuide(this, (android.widget.RelativeLayout) findViewById(R.id.playerRoot), hoteMiniGuide,
+                surTelevision() ? Math.round(24 * getResources().getDisplayMetrics().density) : 0);
+        DirectDiffere.nettoyer(getCacheDir());
 
         localPlayer = buildLocalPlayer();
         uiHandler.postDelayed(surveillanceImage, 1000);
@@ -1414,7 +1542,7 @@ public class NativePlayerActivity extends AppCompatActivity {
         if (modeTv != null && modeTv.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION
                 && !astuceReglagesMontree) {
             astuceReglagesMontree = true;
-            Toast.makeText(this, "Astuce : appui long sur OK (ou touche Menu) → son, qualité, sources",
+            Toast.makeText(this, "Astuce : ◀ liste des chaînes, ▶ feuilleter, OK maintenu → son, qualité, pause du direct",
                     Toast.LENGTH_LONG).show();
         }
 
@@ -1532,7 +1660,7 @@ public class NativePlayerActivity extends AppCompatActivity {
     }
 
     private void showChrome() {
-        if (topBar == null || isInPip()) {
+        if (topBar == null || isInPip() || (miniGuide != null && miniGuide.ouvert())) {
             return;
         }
         fadeIn(topBar);
@@ -1587,6 +1715,7 @@ public class NativePlayerActivity extends AppCompatActivity {
         if (current == newPlayer) {
             return;
         }
+        arreterDiffere();
         long position = current != null ? current.getCurrentPosition() : startPositionMs;
         boolean playWhenReady = current == null || current.getPlayWhenReady();
         if (current != null) {
@@ -1603,7 +1732,7 @@ public class NativePlayerActivity extends AppCompatActivity {
 
         timeoutHandler.removeCallbacks(timeoutRunnable);
         if (mediaUrl != null && !mediaUrl.isEmpty()) {
-            newPlayer.setMediaItem(buildMediaItem(newPlayer == castPlayer), position);
+            newPlayer.setMediaItem(buildMediaItem(newPlayer == castPlayer), isLive ? C.TIME_UNSET : position);
             newPlayer.prepare();
             newPlayer.setPlayWhenReady(playWhenReady);
             timeoutHandler.postDelayed(timeoutRunnable, LOAD_TIMEOUT_MS);
@@ -1743,6 +1872,9 @@ public class NativePlayerActivity extends AppCompatActivity {
         int code = event.getKeyCode();
         // onUserInteraction() n'est pas appelée pour les touches qu'on
         // consomme ici : on réveille donc la barre explicitement.
+        if (miniGuide != null && miniGuide.ouvert()) {
+            return toucheMiniGuide(event);
+        }
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
             showChrome();
         }
@@ -1765,6 +1897,9 @@ public class NativePlayerActivity extends AppCompatActivity {
                 }
                 return true;
             }
+        }
+        if (toucheDirect(event)) {
+            return true;
         }
         boolean mine;
         if (canZap() && code == KeyEvent.KEYCODE_LAST_CHANNEL) {
@@ -1790,9 +1925,7 @@ public class NativePlayerActivity extends AppCompatActivity {
         if (code == KeyEvent.KEYCODE_LAST_CHANNEL) {
             // Touche « chaîne précédente » des télécommandes Android TV :
             // aller-retour entre les deux dernières chaînes.
-            if (previousChannelIndex >= 0 && previousChannelIndex < channels.size()) {
-                playChannel(previousChannelIndex);
-            }
+            chainePrecedente();
         } else if (isDigit(code)) {
             pushDigit(code - KeyEvent.KEYCODE_0);
         } else if (isMenuKey(code)) {
@@ -1802,8 +1935,6 @@ public class NativePlayerActivity extends AppCompatActivity {
         }
         return true;
     }
-
-    private int previousChannelIndex = -1;
 
     private final Runnable episodeSuivantRunnable = new Runnable() {
         @Override
@@ -1878,12 +2009,17 @@ public class NativePlayerActivity extends AppCompatActivity {
         userPaused = false;
         everReady = false;
         gelsRecents.clear();
+        gelsChaine = 0;
         gelsImage.clear();
         sonBasculeTente = false;
+        arreterDiffere();
+        feuillete = -1;
+        revoirPossible = false;
         dernierProgramme = "";
         startPositionMs = 0;
         qualiteForcee = false;
         mediaUrl = url;
+        fluxHls = estHls(url);
         mediaTitle = title == null ? "" : title;
         titleView.setText(mediaTitle);
         statusView.setVisibility(View.GONE);
@@ -1905,7 +2041,9 @@ public class NativePlayerActivity extends AppCompatActivity {
         }
         Channel channel = channels.get(index);
         if (channelIndex >= 0 && channelIndex != index) {
-            previousChannelIndex = channelIndex;
+            chainePrecedente = channels.get(channelIndex);
+        } else if (channelIndex < 0 && chainePrecedente == null) {
+            chainePrecedente = chaineAffichee();
         }
         channelIndex = index;
         NativePlayerPlugin.channelIndex = index;
@@ -1934,25 +2072,36 @@ public class NativePlayerActivity extends AppCompatActivity {
     // Logo de la chaîne, comme dans le bandeau du lecteur web. Téléchargé une
     // seule fois par chaîne (cache mémoire), sur un fil à part : le bandeau
     // s'affiche immédiatement, le logo se pose ensuite s'il arrive.
-    private void showLogo(final String url) {
-        bannerLogo.setVisibility(View.GONE);
-        bannerLogo.setImageDrawable(null);
+    private void showLogo(String url) {
+        poserLogo(url, bannerLogo, true);
+    }
+
+    private void poserLogo(final String url, final ImageView vue, final boolean bandeau) {
+        vue.setImageDrawable(null);
+        vue.setTag(url);
+        if (bandeau) {
+            vue.setVisibility(View.GONE);
+        }
         if (url == null || url.isEmpty() || logoExecutor == null) {
             return;
         }
-        bannerLogo.setTag(url);
         Bitmap cached;
         synchronized (LOGO_CACHE) {
             cached = LOGO_CACHE.get(url);
         }
         if (cached != null) {
-            bannerLogo.setImageBitmap(cached);
-            bannerLogo.setVisibility(View.VISIBLE);
+            vue.setImageBitmap(cached);
+            vue.setVisibility(View.VISIBLE);
             return;
         }
         logoExecutor.execute(new Runnable() {
             @Override
             public void run() {
+                // Défilement rapide du mini-guide : la ligne montre déjà une
+                // autre chaîne, inutile de télécharger son logo.
+                if (!url.equals(vue.getTag())) {
+                    return;
+                }
                 final Bitmap bitmap = downloadLogo(url);
                 if (bitmap == null) {
                     return;
@@ -1967,9 +2116,11 @@ public class NativePlayerActivity extends AppCompatActivity {
                     @Override
                     public void run() {
                         // La chaîne a pu changer entre-temps (zapping rapide).
-                        if (url.equals(bannerLogo.getTag())) {
-                            bannerLogo.setImageBitmap(bitmap);
-                            fadeIn(bannerLogo);
+                        if (url.equals(vue.getTag())) {
+                            vue.setImageBitmap(bitmap);
+                            if (bandeau) {
+                                fadeIn(vue);
+                            }
                         }
                     }
                 });
@@ -2093,7 +2244,13 @@ public class NativePlayerActivity extends AppCompatActivity {
             Toast.makeText(this, "Aucune chaîne n° " + number, Toast.LENGTH_SHORT).show();
             return;
         }
+        // L'index de la chaîne précédente désignait l'ancienne liste : sans
+        // ça, « chaîne précédente » menait à une chaîne au hasard.
+        if (channelIndex >= 0 && channelIndex < channels.size()) {
+            chainePrecedente = channels.get(channelIndex);
+        }
         channels = list;
+        channelIndex = -1;
         NativePlayerPlugin.channels = list;
         playChannel(index);
     }
@@ -2102,28 +2259,502 @@ public class NativePlayerActivity extends AppCompatActivity {
         if (channels.isEmpty()) {
             return;
         }
-        String[] labels = new String[channels.size()];
-        for (int i = 0; i < channels.size(); i++) {
-            Channel channel = channels.get(i);
-            // Favoris repérés d'une étoile, comme dans le panneau
-            // « télécommande » du lecteur web.
-            labels[i] = (favorites.contains(channel.url) ? "⭐ " : "") + channelLabel(channel);
+        playerView.hideController();
+        fadeOut(topBar);
+        fadeOut(banner);
+        fadeOut(progBar);
+        feuillete = -1;
+        miniGuide.ouvrir(channels, channelIndex, chainePrecedente == null ? null : chainePrecedente.name);
+    }
+
+    // ---------- Mini-guide ----------
+    private MiniGuide miniGuide;
+    private Channel chainePrecedente;
+    private boolean revoirPossible = false;
+
+    private final MiniGuide.Hote hoteMiniGuide = new MiniGuide.Hote() {
+        @Override
+        public void choisir(int index) {
+            if (index != channelIndex) {
+                playChannel(index);
+            }
         }
-        // setSingleChoiceItems plutôt que setItems : la liste s'ouvre
-        // directement sur la chaîne en cours (et le D-pad démarre dessus),
-        // indispensable dans un bouquet de plusieurs centaines d'entrées.
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("Chaînes")
-                .setSingleChoiceItems(labels, channelIndex, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface d, int which) {
-                        d.dismiss();
-                        playChannel(which);
+
+        @Override
+        public void demander(List<Channel> chaines) {
+            NativePlayerPlugin.notifyGuide(chaines);
+        }
+
+        @Override
+        public void logo(String url, ImageView vue) {
+            poserLogo(url, vue, false);
+        }
+
+        @Override
+        public boolean favori(String url) {
+            return favorites.contains(url);
+        }
+
+        @Override
+        public void ferme() {
+            playerView.requestFocus();
+        }
+    };
+
+    void recevoirProgrammes(Map<String, MiniGuide.Programme> recus) {
+        if (miniGuide == null) {
+            return;
+        }
+        miniGuide.recevoir(recus);
+        if (feuillete >= 0) {
+            montrerFeuillete();
+        }
+    }
+
+    void setRevoirPossible(boolean possible) {
+        revoirPossible = possible && isLive;
+    }
+
+    private int indexDe(Channel c) {
+        for (int i = 0; c != null && i < channels.size(); i++) {
+            if (channels.get(i).url.equals(c.url)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private void chainePrecedente() {
+        int i = indexDe(chainePrecedente);
+        if (i >= 0) {
+            playChannel(i);
+        } else if (chainePrecedente != null) {
+            // Hors de la liste reçue (ouverte depuis le guide, la recherche…).
+            Channel cible = chainePrecedente;
+            chainePrecedente = channelIndex >= 0 ? channels.get(channelIndex) : chaineAffichee();
+            channelIndex = -1;
+            NativePlayerPlugin.channelIndex = -1;
+            playUrl(cible.url, cible.name);
+            showBanner(cible);
+            NativePlayerPlugin.notifyZap(-1, cible.url, cible.name);
+        }
+    }
+
+    private Channel chaineAffichee() {
+        return isLive && mediaUrl != null ? new Channel(mediaTitle, mediaUrl, "", "", "") : null;
+    }
+
+    private int fermetureArmee = 0;
+
+    // Toucher l'image à côté du panneau le referme (téléphone, souris).
+    @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+        if (miniGuide != null && miniGuide.ouvert() && event.getX() > miniGuide.largeur()) {
+            if (event.getAction() == android.view.MotionEvent.ACTION_UP) {
+                miniGuide.fermer();
+            }
+            return true;
+        }
+        return super.dispatchTouchEvent(event);
+    }
+
+    private boolean toucheMiniGuide(KeyEvent event) {
+        int code = event.getKeyCode();
+        boolean appui = event.getAction() == KeyEvent.ACTION_DOWN;
+        miniGuide.activite();
+        if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_DPAD_RIGHT || isMenuKey(code)
+                || code == KeyEvent.KEYCODE_MENU) {
+            // Au relâchement : sinon celui-ci, reçu panneau fermé, agirait
+            // encore (Retour quitterait la chaîne). Et seulement si l'appui a eu
+            // lieu ici : le relâchement de la touche qui a ouvert le panneau ne
+            // doit pas le refermer.
+            if (appui) {
+                fermetureArmee = code;
+            } else if (fermetureArmee == code) {
+                fermetureArmee = 0;
+                miniGuide.fermer();
+            }
+            return true;
+        }
+        if (code == KeyEvent.KEYCODE_DPAD_LEFT) {
+            if (appui && event.getRepeatCount() == 0 && chainePrecedente != null) {
+                toucheAvalee = code;
+                miniGuide.fermer();
+                chainePrecedente();
+            }
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    // ---------- Feuilleter sans changer de chaîne ----------
+    // Droite : le bandeau montre la chaîne suivante et son émission ; OK la
+    // met à l'antenne, Retour (ou quelques secondes) annule.
+    private static final long FEUILLETER_MS = 7000;
+    private int feuillete = -1;
+    private final Runnable finFeuilleter = new Runnable() {
+        @Override
+        public void run() {
+            feuillete = -1;
+            fadeOut(banner);
+        }
+    };
+
+    private void feuilleter(int pas) {
+        int n = channels.size();
+        int de = feuillete >= 0 ? feuillete : channelIndex;
+        feuillete = de < 0 ? (pas > 0 ? 0 : n - 1) : ((de + pas) % n + n) % n;
+        List<Channel> voulues = new ArrayList<>();
+        for (int k = 0; k < Math.min(6, n); k++) {
+            Channel c = channels.get(((feuillete + pas * k) % n + n) % n);
+            if (miniGuide.perime(c.url)) {
+                voulues.add(c);
+            }
+        }
+        if (!voulues.isEmpty()) {
+            NativePlayerPlugin.notifyGuide(voulues);
+        }
+        showLogo(channels.get(feuillete).logo);
+        montrerFeuillete();
+        uiHandler.removeCallbacks(hideBannerRunnable);
+        uiHandler.removeCallbacks(finFeuilleter);
+        uiHandler.postDelayed(finFeuilleter, FEUILLETER_MS);
+    }
+
+    private void montrerFeuillete() {
+        Channel c = channels.get(feuillete);
+        MiniGuide.Programme p = miniGuide.programme(c.url);
+        bannerName.setText("◀ " + channelLabel(c) + " ▶");
+        boolean connu = p != null && !p.titre.isEmpty() && p.fin > System.currentTimeMillis();
+        bannerProg.setText((connu ? p.titre + "  ·  " : "") + "OK pour regarder");
+        bannerProg.setVisibility(View.VISIBLE);
+        fadeIn(banner);
+    }
+
+    // ---------- Touches propres au direct ----------
+    // Commandes de lecture masquées seulement : affichées, les flèches et OK
+    // servent à s'y déplacer.
+    private int toucheAvalee = 0;
+
+    private boolean toucheDirect(KeyEvent event) {
+        int code = event.getKeyCode();
+        boolean appui = event.getAction() == KeyEvent.ACTION_DOWN;
+        if (!appui && code == toucheAvalee) {
+            toucheAvalee = 0;
+            return true;
+        }
+        if (appui) {
+            toucheAvalee = 0;
+        }
+        if (!isLive || playerView == null || playerView.getPlayer() != localPlayer) {
+            return false;
+        }
+        if (code == KeyEvent.KEYCODE_MEDIA_REWIND || code == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) {
+            if (appui) {
+                toucheAvalee = code;
+                sauter(code == KeyEvent.KEYCODE_MEDIA_REWIND ? -1 : 1);
+            }
+            return true;
+        }
+        if (!appui || focusDansBarre()) {
+            return false;
+        }
+        boolean fait = false;
+        if (feuillete >= 0) {
+            if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                feuilleter(code == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1);
+                fait = true;
+            } else if (isOkKey(code) && event.getRepeatCount() == 0) {
+                int choisie = feuillete;
+                uiHandler.removeCallbacks(finFeuilleter);
+                finFeuilleter.run();
+                if (choisie != channelIndex) {
+                    playChannel(choisie);
+                }
+                fait = true;
+            } else if (code == KeyEvent.KEYCODE_BACK) {
+                uiHandler.removeCallbacks(finFeuilleter);
+                finFeuilleter.run();
+                fait = true;
+            } else {
+                uiHandler.removeCallbacks(finFeuilleter);
+                finFeuilleter.run();
+            }
+        } else if (!playerView.isControllerFullyVisible()) {
+            if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                boolean droite = code == KeyEvent.KEYCODE_DPAD_RIGHT;
+                if (enDiffere) {
+                    sauter(droite ? 1 : -1);
+                    fait = true;
+                } else if (canZap() && differe == null) {
+                    if (droite) {
+                        feuilleter(1);
+                    } else if (event.getRepeatCount() == 0) {
+                        showChannelList();
                     }
-                })
-                .create();
-        trackDialog(dialog);
-        dialog.show();
+                    fait = true;
+                }
+            }
+        }
+        if (fait) {
+            toucheAvalee = code;
+        }
+        return fait;
+    }
+
+    // ---------- Pause et retour en arrière sur le direct ----------
+    // Voir DirectDiffere. Le lecteur passe de la chaîne à son enregistrement,
+    // puis revient à la chaîne quand on rattrape le direct.
+    private static final long DIFFERE_MAX_MS = 30 * 60 * 1000L;
+    private static final long DIFFERE_MAX_OCTETS = 2000L * 1024 * 1024;
+    // Laissé libre quoi qu'il arrive : une TV au stockage plein devient
+    // instable (mises à jour et applis en échec).
+    private static final long RESERVE_OCTETS = 700L * 1024 * 1024;
+    private static final long PAS_MS = 15000;
+    // Plus près du bord que cela, la réserve manque : autant revenir au direct.
+    private static final long BORD_MS = 12000;
+    private static final int RECUL_DEPART_S = 30;
+
+    private static volatile DirectDiffere differeCourant;
+    private DirectDiffere differe;
+    private boolean enDiffere = false;
+    // Lecture dès la première image (retour en arrière), sans attendre la
+    // touche Lecture (pause).
+    private boolean differeAuto = false;
+    private boolean differeAbandonne = false;
+    private boolean arretSysteme = false;
+    private long departDiffereMs = 0;
+    private long sautVise = -1;
+    private TextView differeView;
+    private final Runnable rafraichirDiffere = new Runnable() {
+        @Override
+        public void run() {
+            majDiffere();
+        }
+    };
+    private final Runnable appliquerSaut = new Runnable() {
+        @Override
+        public void run() {
+            long cible = sautVise;
+            sautVise = -1;
+            if (enDiffere && cible >= 0) {
+                if (cible >= differe.tempsFin() - BORD_MS) {
+                    revenirAuDirect();
+                } else {
+                    allerA(cible);
+                }
+            }
+        }
+    };
+
+    private void demarrerDiffere(double reculEnPlusS, boolean auto) {
+        if (!isLive || differe != null || localPlayer == null || playerView.getPlayer() != localPlayer
+                || mediaUrl == null || isInPip()) {
+            return;
+        }
+        long place = Math.min(DIFFERE_MAX_OCTETS, getCacheDir().getUsableSpace() - RESERVE_OCTETS);
+        if (place < 200L * 1024 * 1024) {
+            Toast.makeText(this, "Pas assez de place sur l'appareil : le direct ne peut pas être gardé",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        // Retard de l'image sur ce que le serveur propose de plus récent :
+        // l'enregistrement repart de là, pour ne rien manquer.
+        double recul = localPlayer.getTotalBufferedDuration() / 1000.0;
+        long duree = localPlayer.getDuration();
+        if (duree != C.TIME_UNSET) {
+            recul = Math.max(recul, (duree - localPlayer.getCurrentPosition()) / 1000.0);
+        }
+        String hls = castUrl(mediaUrl);
+        boolean dejaHls = hls.equals(mediaUrl);
+        final DirectDiffere[] moi = new DirectDiffere[1];
+        moi[0] = new DirectDiffere(getCacheDir(), place, DIFFERE_MAX_MS, hls, dejaHls ? null : mediaUrl,
+                recul + reculEnPlusS, new DirectDiffere.Ecouteur() {
+            @Override
+            public void pret() {
+                uiHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (differe == moi[0]) {
+                            differePret();
+                        }
+                    }
+                });
+            }
+
+            @Override
+            public void echec(final String cause) {
+                uiHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (differe == moi[0]) {
+                            differeEchoue(cause);
+                        }
+                    }
+                });
+            }
+        });
+        differe = moi[0];
+        differeCourant = differe;
+        differeAuto = auto;
+        // Le lecteur rend sa connexion AVANT que l'enregistrement n'ouvre la
+        // sienne ; la dernière image reste affichée.
+        cancelRecovery();
+        timeoutHandler.removeCallbacks(timeoutRunnable);
+        if (auto) {
+            // Sans quoi les commandes s'affichent pendant le chargement et
+            // prennent les flèches, qui doivent servir à reculer encore.
+            playerView.setControllerAutoShow(false);
+            playerView.hideController();
+        }
+        localPlayer.stop();
+        differe.demarrer();
+        majDiffere();
+    }
+
+    private void differePret() {
+        enDiffere = true;
+        allerA(differe.tempsDebut());
+        differeAuto = false;
+        majDiffere();
+    }
+
+    private void differeEchoue(String cause) {
+        boolean lisait = enDiffere || differeAuto;
+        Toast.makeText(this, "Pause du direct impossible : " + cause, Toast.LENGTH_LONG).show();
+        if (lisait && !userPaused) {
+            revenirAuDirect();
+            return;
+        }
+        // En pause : on y reste, la touche Lecture reprendra au direct.
+        arreterDiffere();
+        localPlayer.setMediaItem(buildMediaItem(false));
+    }
+
+    private long positionDiffere() {
+        return departDiffereMs + (localPlayer == null ? 0 : Math.max(0, localPlayer.getCurrentPosition()));
+    }
+
+    // Reprend l'enregistrement à cet instant. Un TS sans longueur connue ne
+    // permet pas de s'y déplacer : on le rouvre à l'octet voulu.
+    private void allerA(long temps) {
+        long octet = differe.octetPour(temps);
+        departDiffereMs = differe.tempsPour(temps);
+        boolean jouer = differeAuto || !userPaused;
+        localPlayer.setMediaItem(MediaItem.fromUri(SourceDifferee.adresse(octet)));
+        if (jouer) {
+            localPlayer.prepare();
+            localPlayer.setPlayWhenReady(true);
+        } else {
+            // En pause : préparé à la touche Lecture (commandes du lecteur),
+            // l'image figée n'est pas remplacée d'ici là.
+            localPlayer.stop();
+        }
+        majDiffere();
+    }
+
+    // Plusieurs appuis de suite se cumulent avant de recharger l'image.
+    private void sauter(int sens) {
+        if (!enDiffere) {
+            if (sens < 0 && differe == null && everReady) {
+                demarrerDiffere(RECUL_DEPART_S, true);
+            }
+            return;
+        }
+        long de = sautVise >= 0 ? sautVise : positionDiffere();
+        sautVise = Math.max(differe.tempsDebut() + (differe.tempsDebut() > 0 ? 15000 : 0), Math.min(differe.tempsFin(), de + sens * PAS_MS));
+        uiHandler.removeCallbacks(appliquerSaut);
+        uiHandler.postDelayed(appliquerSaut, 600);
+        majDiffere();
+    }
+
+    private void arreterDiffere() {
+        uiHandler.removeCallbacks(appliquerSaut);
+        sautVise = -1;
+        enDiffere = false;
+        differeAuto = false;
+        if (differe != null) {
+            // Lecteur arrêté d'abord : sinon la fin brutale de l'enregistrement
+            // lui ferait signaler une panne, et relancer la chaîne.
+            if (localPlayer != null) {
+                localPlayer.stop();
+            }
+            differe.arreter();
+            differe = null;
+            differeCourant = null;
+            if (playerView != null) {
+                playerView.setControllerAutoShow(true);
+            }
+        }
+        majDiffere();
+    }
+
+    private void revenirAuDirect() {
+        arreterDiffere();
+        if (localPlayer == null || playerView.getPlayer() != localPlayer) {
+            return;
+        }
+        userPaused = false;
+        // Le rechargement qui suit n'est pas un gel.
+        everReady = false;
+        gelsRecents.clear();
+        localPlayer.setMediaItem(buildMediaItem(false));
+        localPlayer.prepare();
+        localPlayer.setPlayWhenReady(true);
+        timeoutHandler.removeCallbacks(timeoutRunnable);
+        timeoutHandler.postDelayed(timeoutRunnable, LOAD_TIMEOUT_MS);
+    }
+
+    private static String duree(long ms) {
+        long s = Math.max(0, ms / 1000);
+        return (s / 60) + ":" + (s % 60 < 10 ? "0" : "") + (s % 60);
+    }
+
+    private void majDiffere() {
+        uiHandler.removeCallbacks(rafraichirDiffere);
+        if (enDiffere && userPaused && positionDiffere() < differe.tempsDebut()) {
+            // Pause plus longue que ce qu'on garde : inutile de continuer à
+            // enregistrer (réseau, usure du stockage) toute la nuit.
+            arreterDiffere();
+            localPlayer.setMediaItem(buildMediaItem(false));
+            statusView.setText("Pause trop longue pour être gardée : la lecture reprendra au direct.");
+            statusView.setVisibility(View.VISIBLE);
+            return;
+        }
+        if (differe == null || isInPip()) {
+            if (differeView != null) {
+                differeView.setVisibility(View.GONE);
+            }
+            return;
+        }
+        if (differeView == null) {
+            float d = getResources().getDisplayMetrics().density;
+            differeView = new TextView(this);
+            differeView.setTextColor(0xFFFFFFFF);
+            differeView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 14);
+            differeView.setBackgroundResource(R.drawable.bg_player_card);
+            differeView.setGravity(android.view.Gravity.CENTER);
+            differeView.setPadding(Math.round(16 * d), Math.round(8 * d), Math.round(16 * d), Math.round(8 * d));
+            android.widget.RelativeLayout.LayoutParams lp = new android.widget.RelativeLayout.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.addRule(android.widget.RelativeLayout.CENTER_HORIZONTAL);
+            lp.addRule(android.widget.RelativeLayout.ALIGN_PARENT_TOP);
+            lp.setMargins(0, Math.round(72 * d), 0, 0);
+            ((android.view.ViewGroup) findViewById(R.id.playerRoot)).addView(differeView, lp);
+        }
+        String t;
+        if (!enDiffere) {
+            t = userPaused ? "⏸ Pause" : "⏪ Un instant…";
+        } else if (sautVise >= 0) {
+            t = sautVise >= differe.tempsFin() - BORD_MS ? "🔴 Retour au direct"
+                    : "−" + duree(differe.tempsFin() - sautVise);
+        } else {
+            t = (userPaused ? "⏸ Pause · " : "Différé · ") + "−" + duree(differe.tempsFin() - positionDiffere())
+                    + (surTelevision() ? "    ◀ ▶ 15 s" : "");
+        }
+        differeView.setText(t);
+        differeView.setVisibility(View.VISIBLE);
+        uiHandler.postDelayed(rafraichirDiffere, 1000);
     }
 
     // ---------- Enregistrement ----------
@@ -2195,7 +2826,10 @@ public class NativePlayerActivity extends AppCompatActivity {
             banner.setVisibility(View.GONE);
             numberView.setVisibility(View.GONE);
             progBar.setVisibility(View.GONE);
+            miniGuide.fermer();
+            majDiffere();
         } else {
+            majDiffere();
             showChrome();
         }
     }
@@ -2221,6 +2855,41 @@ public class NativePlayerActivity extends AppCompatActivity {
                 @Override
                 public void run() {
                     showChannelList();
+                }
+            });
+        }
+
+        if (revoirPossible) {
+            labels.add("⏮ Reprendre l'émission au début");
+            actions.add(new Runnable() {
+                @Override
+                public void run() {
+                    NativePlayerPlugin.notifyRevoir(mediaUrl);
+                    finish();
+                }
+            });
+        }
+        if (enDiffere) {
+            labels.add("🔴 Revenir au direct");
+            actions.add(new Runnable() {
+                @Override
+                public void run() {
+                    revenirAuDirect();
+                }
+            });
+        } else if (isLive && everReady && differe == null) {
+            labels.add("⏸ Mettre le direct en pause");
+            actions.add(new Runnable() {
+                @Override
+                public void run() {
+                    localPlayer.setPlayWhenReady(false);
+                }
+            });
+            labels.add("⏪ Revenir quelques secondes en arrière");
+            actions.add(new Runnable() {
+                @Override
+                public void run() {
+                    demarrerDiffere(RECUL_DEPART_S, true);
                 }
             });
         }
@@ -2421,8 +3090,19 @@ public class NativePlayerActivity extends AppCompatActivity {
             finish();
             return;
         }
-        if (p != null && p == localPlayer && p.getPlayWhenReady() && !userPaused) {
+        if (differe != null) {
+            // Appli quittée pendant un différé : on n'enregistre pas derrière
+            // son dos. Au retour, le direct reprend.
+            arreterDiffere();
+            cancelRecovery();
+            differeAbandonne = true;
+            arretSysteme = true;
+            localPlayer.setPlayWhenReady(false);
+            arretSysteme = false;
+        } else if (p != null && p == localPlayer && p.getPlayWhenReady() && !userPaused) {
+            arretSysteme = true;
             p.setPlayWhenReady(false);
+            arretSysteme = false;
             pausedByBackground = true;
             if (fondSonore && isLive && !surTelevision() && mediaUrl != null) {
                 try {
@@ -2462,7 +3142,10 @@ public class NativePlayerActivity extends AppCompatActivity {
                 // déjà arrêté
             }
         }
-        if (pausedByBackground) {
+        if (differeAbandonne) {
+            differeAbandonne = false;
+            revenirAuDirect();
+        } else if (pausedByBackground) {
             pausedByBackground = false;
             Player p = playerView == null ? null : playerView.getPlayer();
             if (p != null) {
@@ -2477,6 +3160,10 @@ public class NativePlayerActivity extends AppCompatActivity {
         uiHandler.removeCallbacks(progressRunnable);
         uiHandler.removeCallbacks(surveillanceImage);
         uiHandler.removeCallbacks(diagRunnable);
+        arreterDiffere();
+        if (miniGuide != null) {
+            miniGuide.detruire();
+        }
         if (currentInstance == this) {
             currentInstance = null;
             NativePlayerPlugin.notifyClosed();
@@ -3093,6 +3780,8 @@ def patch_main_activity():
 
 write_if_changed(PKG_DIR + "/NativePlayerPlugin.java", PLUGIN_JAVA)
 write_if_changed(PKG_DIR + "/NativePlayerActivity.java", ACTIVITY_JAVA)
+for _nom in ("DirectDiffere", "SourceDifferee", "MiniGuide"):
+    write_if_changed(PKG_DIR + "/" + _nom + ".java", open("native/lecteur/" + _nom + ".java", encoding="utf-8").read())
 write_if_changed(PKG_DIR + "/CastOptionsProvider.java", CAST_OPTIONS_PROVIDER_JAVA)
 write_if_changed(RES_DIR + "/layout/activity_native_player.xml", LAYOUT_XML)
 write_if_changed(RES_DIR + "/drawable/ic_pip.xml", IC_PIP_XML)

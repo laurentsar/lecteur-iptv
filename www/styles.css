@@ -683,6 +683,9 @@ html.avplay-actif #playerVideo { visibility: hidden; }
 }
 .prog-actions { display: flex; flex-direction: column; gap: 8px; margin: 10px 0 4px; }
 .prog-actions button { width: 100%; text-align: left; }
+/* flex-basis de 160px pensé pour une rangée : dans cette colonne, il donnait
+   un bouton haut de 160px. */
+.prog-actions button.primary, .prog-actions button.ghost { flex: none; }
 .guide-filtre { display: flex; flex-direction: row; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; }
 .guide-chan-txt { min-width: 0; flex: 1; }
 .guide-chan span { font-size: 12px; font-weight: 600; line-height: 1.2; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
@@ -1012,3 +1015,9 @@ html.atv { scroll-padding: 64px 0 24px; }
 
 /* Cases à cocher des Réglages : à côté de leur libellé, pas au-dessus. */
 label[style*="display:flex"] { flex-direction: row; }
+
+/* Accueil sur Android TV : « En ce moment » sur deux colonnes, sans pousser
+   les autres rangées hors de l'écran. */
+.atv .now-liste { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
+.atv .now-ligne { min-height: 58px; box-sizing: border-box; }
+.atv #accueil .rangee-h .carte-epg { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
