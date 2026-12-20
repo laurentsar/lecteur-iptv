@@ -126,6 +126,7 @@ public class NativePlayerPlugin extends Plugin {
         // la renvoie régulièrement pour qu'elle continue d'être suivie.
         intent.putExtra("positionMs", call.getLong("positionMs", 0L));
         intent.putExtra("fondSonore", call.getBoolean("fondSonore", false));
+        intent.putExtra("grandesCibles", call.getInt("grandesCibles", 0));
         intent.putExtra("frequenceAuto", call.getBoolean("frequenceAuto", false));
         getActivity().startActivity(intent);
         call.resolve();
@@ -1529,6 +1530,28 @@ public class NativePlayerActivity extends AppCompatActivity {
     // de sécurité aux seuls éléments d'habillage. La vidéo, elle, garde tout
     // l'écran : une marge sur le conteneur racine la réduisait aussi, et
     // laissait un cadre noir tout autour sur les TV qui ne rognent rien.
+    // Tablette (48 dp) et casque VR (60 dp, minimum conseillé par Meta pour un
+    // bouton principal) : les boutons de 32 dp y sont trop petits à viser.
+    private void agrandirBarre(int dp) {
+        if (dp <= 0 || !(topBar instanceof android.view.ViewGroup)) {
+            return;
+        }
+        float d = getResources().getDisplayMetrics().density;
+        android.view.ViewGroup barre = (android.view.ViewGroup) topBar;
+        for (int i = 0; i < barre.getChildCount(); i++) {
+            View v = barre.getChildAt(i);
+            if (v instanceof ImageButton) {
+                android.view.ViewGroup.MarginLayoutParams lp = (android.view.ViewGroup.MarginLayoutParams) v.getLayoutParams();
+                lp.width = Math.round(dp * d);
+                lp.height = Math.round(dp * d);
+                lp.setMarginStart(Math.round(12 * d));
+                v.setLayoutParams(lp);
+                int marge = Math.round(dp * d / 4);
+                v.setPadding(marge, marge, marge, marge);
+            }
+        }
+    }
+
     private void applyTvOverscanSafeMargin() {
         UiModeManager uiModeManager = (UiModeManager) getSystemService(UI_MODE_SERVICE);
         if (uiModeManager == null || uiModeManager.getCurrentModeType() != Configuration.UI_MODE_TYPE_TELEVISION) return;
@@ -1591,6 +1614,7 @@ public class NativePlayerActivity extends AppCompatActivity {
         titleView.setText(title == null ? "" : title);
 
         topBar = findViewById(R.id.playerTopBar);
+        agrandirBarre(getIntent().getIntExtra("grandesCibles", 0));
         banner = findViewById(R.id.playerBanner);
         bannerName = findViewById(R.id.playerBannerName);
         bannerLogo = findViewById(R.id.playerBannerLogo);
@@ -3982,7 +4006,9 @@ def patch_manifest():
         '            android:theme="@style/AppTheme.NoActionBar"\n'
         '            android:supportsPictureInPicture="true"\n'
         '            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|uiMode"\n'
-        '            android:exported="false" />\n\n'
+        '            android:exported="false">\n'
+        '            <layout android:defaultWidth="1280dp" android:defaultHeight="800dp" />\n'
+        '        </activity>\n\n'
         '        <meta-data\n'
         '            android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"\n'
         '            android:value="com.laurent.iptvlecteur.CastOptionsProvider" />\n\n'

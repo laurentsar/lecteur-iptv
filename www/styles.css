@@ -1026,3 +1026,88 @@ label[style*="display:flex"] { flex-direction: row; }
 .atv .now-liste { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
 .atv .now-ligne { min-height: 58px; box-sizing: border-box; }
 .atv #accueil .rangee-h .carte-epg { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ========== Tablette et casque VR (html.lateral) ==========
+   Posée par options.js (appareil reconnu ou choix dans Réglages). Menu à
+   gauche, icône et nom toujours visibles, et toute la largeur pour le
+   contenu. Fenêtre étroite (écran partagé) : barre du bas comme au téléphone. */
+@media (min-width: 560px) {
+  .lateral body .tabs {
+    top: 0; right: auto; width: 88px; flex-direction: column; justify-content: flex-start; gap: 4px;
+    padding: calc(10px + env(safe-area-inset-top)) 6px 10px; border-top: none; border-right: 1px solid var(--line);
+    overflow-y: auto; scrollbar-width: none;
+  }
+  .lateral body .tab { flex: 0 0 auto; width: 100%; padding: 9px 2px; }
+  .lateral body .tab-ic { font-size: 22px; }
+  .lateral body .tab-lb { font-size: 12px; }
+  .lateral body .app-header { padding-left: 104px; }
+  .lateral body main { max-width: none; padding: 16px 20px 24px 108px; }
+  .lateral body .grid-cartes:not(.liste):not(.bouquets) { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 14px; }
+  .lateral body .grid-cartes.liste, .lateral body .grid-cartes.bouquets { grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); }
+  .lateral body .now-liste { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px 14px; }
+  .lateral body .rangee-h > .carte { flex-basis: 180px; }
+}
+/* ---- Casque VR ----
+   D'après les règles de Meta pour les applis en fenêtre : cibles de 48 dp au
+   moins et 60 pour les principales, espacées, texte de 14 au moins et 18 pour
+   lire, ni noir ni blanc purs, un repère au survol, et un bouton Retour dans
+   l'appli (le casque n'en a pas). */
+.casque { --bg: #1a222c; --card: #222d3a; --card2: #2c3a4a; --line: #3c4d60; --text: #dfe6ee; --muted: #aebccb; }
+.btn-retour { display: none; }
+.casque .btn-retour {
+  display: inline-flex; align-items: center; gap: 8px; flex: none; min-height: 60px; padding: 0 24px; border-radius: 30px;
+  background: var(--card2); border: 1px solid var(--line); color: var(--text); font-family: inherit; font-weight: 700; cursor: pointer;
+}
+.casque[data-onglet="accueil"] .btn-retour { display: none; }
+.casque body button, .casque body select, .casque body input:not([type="checkbox"]) { min-width: 48px; min-height: 48px; font-size: 16px; }
+.casque body .primary, .casque body .prog-actions button, .casque body .view-btn, .casque body .chip { min-height: 60px; font-size: 18px; padding-left: 22px; padding-right: 22px; }
+.casque body input[type="checkbox"] { width: 30px; height: 30px; }
+.casque body .lien-action { padding: 0 18px; }
+.casque body .cat-title { font-size: 18px; }
+.casque body .hint, .casque body .now-chaine, .casque body .carte-groupe, .casque body .carte-epg, .casque body .carte-versions { font-size: 15px; }
+.casque body .carte-nom, .casque body .now-prog { font-size: 18px; }
+.casque body .carte-star { min-width: 48px; min-height: 48px; font-size: 20px; }
+.casque body .version-picker { align-items: center; }
+.casque body .version-picker-card { max-width: 620px; border-radius: 24px; padding: 24px; }
+.casque body .version-picker-card h3 { font-size: 22px; }
+.casque body .prog-actions { gap: 12px; margin-bottom: 16px; }
+.casque body .prog-desc { font-size: 18px; }
+/* Guide : lignes plus hautes, textes lisibles. */
+.casque body .guide-wrap { max-height: calc(100vh - 230px); }
+.casque body .guide-grid { grid-template-columns: 210px 2880px; }
+.casque body .guide-chan, .casque body .guide-timeline { min-height: 72px; }
+.casque body .guide-chan img { width: 40px; height: 40px; }
+.casque body .guide-chan span, .casque body .guide-prog { font-size: 16px; }
+.casque body .guide-prog { padding: 8px 12px; }
+.casque body .guide-next, .casque body .guide-hour-tick, .casque body .guide-filtre, .casque body .guide-daylabel { font-size: 14px; }
+.casque body .daynav-btn { min-width: 60px; }
+/* Deux volets dans Direct : bouquets, puis chaînes du bouquet choisi. */
+.casque #chipsDirect { display: none !important; }
+.casque #directViewToggle [data-view="bouquets"], .casque #directViewToggle [data-view="liste"] { display: none; }
+.casque .bouquets-tv { display: block; max-height: 34vh; overflow-y: auto; margin-bottom: 14px; }
+.casque .bq-tv { height: 60px; margin-bottom: 8px; padding: 0 18px; border-radius: 16px; font-size: 18px; }
+.casque .bq-tv-nb { font-size: 15px; }
+.casque .bq-tv.actif { background: #1f6f73; color: #fff; }
+@media (min-width: 560px) {
+  .casque body .tabs { width: 132px; padding: 14px 10px; gap: 8px; }
+  .casque body .tab { flex: 1 0 60px; max-height: 76px; padding: 4px 2px; flex-direction: column; justify-content: center; gap: 4px; border-radius: 18px; }
+  .casque body .tab-ic { font-size: 24px; }
+  .casque body .tab-lb { font-size: 15px; }
+  .casque body .tab.active { background: #1f6f73; color: #fff; }
+  .casque body .app-header { padding: 10px 24px 10px 156px; min-height: 80px; }
+  .casque body main { padding: 18px 24px 32px 156px; }
+  .casque body .grid-cartes:not(.liste):not(.bouquets) { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px; }
+  .casque body .grid-cartes.liste { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
+  .casque body .now-liste { gap: 16px; }
+  .casque body .now-ligne { min-height: 72px; padding: 12px 16px; }
+  .casque body .rangee-h { gap: 16px; }
+  .casque body .rangee-h > .carte { flex-basis: 220px; }
+}
+@media (min-width: 860px) {
+  .casque #tab-direct { padding-left: 296px; }
+  .casque .bouquets-tv { position: fixed; left: 156px; top: 98px; bottom: 16px; width: 280px; max-height: none; margin: 0; }
+}
+@media (hover: hover) {
+  .casque .carte:hover, .casque .now-ligne:hover, .casque .tab:hover, .casque .bq-tv:hover, .casque .guide-prog:hover,
+  .casque .guide-chan:hover, .casque button:hover { outline: 3px solid var(--accent); outline-offset: -3px; }
+}

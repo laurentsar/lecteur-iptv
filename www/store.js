@@ -239,6 +239,11 @@
 
   function getModeTv() { return lsGet(K_MODE_TV, false) === true; }
   // false tant que personne n'a touché à la case : l'appli choisit alors seule.
+  // Affichage : auto, telephone, tablette, tv ou casque. Vide tant que rien
+  // n'a été choisi (l'ancienne case « mode TV » sert alors, voir options.js).
+  var K_AFFICHAGE = 'iptv:affichage';
+  function getAffichage() { return lsGet(K_AFFICHAGE, ''); }
+  function setAffichage(mode) { return lsSet(K_AFFICHAGE, mode); }
   function modeTvChoisi() { return lsGet(K_MODE_TV, null) !== null; }
   function setModeTv(actif) { return lsSet(K_MODE_TV, !!actif); }
 
@@ -441,6 +446,7 @@
     getFrequenceAuto: getFrequenceAuto, setFrequenceAuto: setFrequenceAuto,
     getFondSonore: getFondSonore, setFondSonore: setFondSonore, deplacerFavori: deplacerFavori,
     getGuideAvecProgramme: getGuideAvecProgramme, setGuideAvecProgramme: setGuideAvecProgramme,
+    getAffichage: getAffichage, setAffichage: setAffichage,
     getModeTv: getModeTv, modeTvChoisi: modeTvChoisi, setModeTv: setModeTv,
     getFiltreNuit: getFiltreNuit, setFiltreNuit: setFiltreNuit,
     getFavoris: getFavoris, setFavoris: setFavoris, isFavori: isFavori, toggleFavori: toggleFavori,

@@ -22,6 +22,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.request
 import zipfile
 
@@ -74,6 +75,21 @@ public final class R {
 """ % PKG
 
 
+def rapatrier(url, chemin):
+    """Maven Central répond parfois « 429 Too Many Requests » aux machines de
+    GitHub : on patiente et on réessaie plutôt que de rater la vérification."""
+    for attente in (15, 30, 60, 0):
+        try:
+            urllib.request.urlretrieve(url, chemin + ".part")
+            os.replace(chemin + ".part", chemin)
+            return
+        except OSError as e:
+            if not attente:
+                raise
+            print("échec (%s), nouvel essai dans %d s" % (e, attente))
+            time.sleep(attente)
+
+
 def telecharger():
     os.makedirs(CACHE, exist_ok=True)
     jars = []
@@ -81,7 +97,7 @@ def telecharger():
         chemin = os.path.join(CACHE, nom)
         if not os.path.exists(chemin):
             print("téléchargement", url)
-            urllib.request.urlretrieve(url, chemin)
+            rapatrier(url, chemin)
         if nom.endswith(".aar"):
             jar = chemin[:-4] + "-classes.jar"
             if not os.path.exists(jar):

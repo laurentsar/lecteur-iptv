@@ -286,6 +286,7 @@
 
   // ---------- onglets ----------
   function goTab(name) {
+    document.documentElement.dataset.onglet = name;
     document.querySelectorAll('.tab').forEach(function (b) { b.classList.toggle('active', b.dataset.tab === name); });
     document.querySelectorAll('.panel').forEach(function (p) { p.classList.toggle('active', p.id === 'tab-' + name); });
     ouvrirPlus(/^(radio|youtube|jeux)$/.test(name));
@@ -428,6 +429,8 @@
   // Logo/titre de l'en-tête : retour à l'accueil en un tap, comme le logo
   // d'un site web — makeFocusable() lui donne aussi Entrée/Espace (clavier,
   // D-pad TV), un <div> n'étant pas nativement activable au clavier.
+  document.documentElement.dataset.onglet = 'accueil';
+  $id('btnRetour').addEventListener('click', goBack);   // casque VR : pas de touche Retour
   makeFocusable($id('brandHome')).addEventListener('click', function () { goTab('accueil'); });
   window.AppNav = { goHome: function () { goTab('accueil'); }, premier: firstContentItem };
 
@@ -1742,7 +1745,8 @@
   }
 
   // ---------- Android TV : bouquets à gauche, chaînes à droite ----------
-  function estAtv() { return document.documentElement.classList.contains('atv'); }
+  // Le casque VR reprend ces deux volets (voir .casque dans styles.css).
+  function estAtv() { var c = document.documentElement.classList; return c.contains('atv') || c.contains('casque'); }
   function bouquetActifTv() {
     var v = $id('bouquetsTv');
     var b = v && (v.querySelector('.bq-tv.actif') || v.querySelector('.bq-tv'));

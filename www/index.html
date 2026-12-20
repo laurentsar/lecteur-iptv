@@ -37,6 +37,7 @@
   </div>
 
   <header class="app-header">
+    <button id="btnRetour" class="btn-retour">‹ Retour</button>
     <div class="brand" id="brandHome" role="button" aria-label="Retour à l'accueil" title="Retour à l'accueil">
       <img class="brand-logo" src="img/icon-192.png" alt="" />
       <div>
@@ -240,9 +241,15 @@
         <summary class="saison-titre">🖥️ Affichage</summary>
         <div class="accordion-body">
           <div class="card">
-            <h2>Affichage TV</h2>
-            <p class="hint">Agrandit les textes et cibles du curseur pour une lecture à plusieurs mètres (télé, boîtier). Activé tout seul sur Android TV, avec le menu à gauche ; à cocher soi-même ailleurs.</p>
-            <label style="display:flex; align-items:center; gap:8px; margin-top:8px"><input type="checkbox" id="optModeTv" /> Grands caractères (mode TV)</label>
+            <h2>Type d'affichage</h2>
+            <p class="hint">Automatique : l'appli reconnaît l'appareil. Tablette et casque VR ont le menu à gauche et toute la largeur ; TV et casque ont de grands caractères. <span id="affichageDetecte"></span></p>
+            <select id="optAffichage" class="wide" style="margin-top:8px">
+              <option value="auto">Automatique</option>
+              <option value="telephone">📱 Téléphone</option>
+              <option value="tablette">📲 Tablette</option>
+              <option value="tv">📺 TV</option>
+              <option value="casque">🥽 Casque VR</option>
+            </select>
           </div>
           <div class="card">
             <h2>Filtre lumière bleue</h2>
@@ -540,7 +547,7 @@
   </div>
 
   <script>
-    window.APP_VERSION = '3.26';
+    window.APP_VERSION = '3.27';
     window.UPDATE_REPO = 'laurentsar/lecteur-iptv';
     // Adresse de la version web, utilisée par la passerelle VR de l'APK :
     // le relief exige WebXR, que seule la PWA obtient (voir setupPontVr dans

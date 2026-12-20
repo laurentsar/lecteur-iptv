@@ -121,6 +121,19 @@ if "android:banner" not in s:
 else:
     print("android:banner déjà présent")
 
+# Casque VR : taille de la fenêtre à l'ouverture. Sans elle, Horizon OS ouvre
+# une fenêtre de téléphone (400 x 640). Sans effet sur téléphone, TV et tablette.
+s = open(mf).read()
+if "android:defaultWidth" not in s:
+    s2, n = re.subn(r'(<activity\b[^>]*android:name="\.MainActivity"[^>]*>)',
+                    r'\1\n            <layout android:defaultWidth="1280dp" android:defaultHeight="800dp"'
+                    r' android:minWidth="480dp" android:minHeight="500dp" />\n', s, count=1)
+    if n:
+        open(mf, "w").write(s2)
+        print("casque VR : fenêtre de 1280 x 800 à l'ouverture")
+else:
+    print("taille de fenêtre déjà présente")
+
 # Sauvegarde/restauration automatique Android (android:allowBackup) : laissée à
 # "true" par défaut, elle autorise le système à REMETTRE une ancienne copie des
 # données de l'app après une installation — y compris une copie vide faite juste

@@ -2037,6 +2037,8 @@
       versions: zap.versions, favorites: zap.favorites,
       positionMs: reprise,
       fondSonore: !!(global.Store && global.Store.getFondSonore && global.Store.getFondSonore()),
+      grandesCibles: document.documentElement.classList.contains('casque') ? 60
+        : document.documentElement.classList.contains('lateral') ? 48 : 0,
       frequenceAuto: !!(global.Store && global.Store.getFrequenceAuto && global.Store.getFrequenceAuto())
     }).then(function () {
       nativeOuvert = true;

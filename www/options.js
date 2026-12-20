@@ -14,33 +14,53 @@
   // Une interface pensée pour un téléphone tenu à 30 cm devient illisible sur
   // une télé regardée à trois mètres. Dans l'APK, le système dit si l'appareil
   // est une télé (TvLinkUI.whenTv) : le mode s'active alors tout seul, avec
-  // l'interface Android TV (html.atv : menu à gauche, deux volets). Ailleurs
-  // (PWA, navigateur), rien ne l'indique de façon fiable : réglage manuel.
-  // Décocher la case sur la télé rend l'ancienne présentation.
+  // l'interface Android TV (html.atv : menu à gauche, deux volets). Tablette
+  // et casque VR sont reconnus par appareil() ; Réglages permet de forcer.
+  // Affichage qui convient à l'appareil. Le casque passe avant la télé, et la
+  // tablette se reconnaît à son petit côté : un téléphone ne fait jamais
+  // 600 px de large, même couché. Un iPad se présente comme un Mac tactile.
+  function appareil(nav, ecran, androidTv) {
+    var ua = nav.userAgent || '';
+    if (/\bQuest\b|Oculus|\bPico\b/i.test(ua)) return 'casque';
+    if (androidTv) return 'tv';
+    var mobile = /Android|iPad/.test(ua) || (/Macintosh/.test(ua) && nav.maxTouchPoints > 1);
+    return mobile && Math.min(ecran.width, ecran.height) >= 600 ? 'tablette' : 'telephone';
+  }
+  // Choix enregistré, ou celui que disait l'ancienne case « mode TV ».
+  // Sur tablette ou casque, la case était un pis-aller : on passe en auto.
+  function affichageChoisi(androidTv, detecte) {
+    var a = Store.getAffichage();
+    if (a) return a;
+    if (!Store.modeTvChoisi() || detecte === 'tablette' || detecte === 'casque') return 'auto';
+    return Store.getModeTv() ? 'tv' : androidTv ? 'telephone' : 'auto';
+  }
   function setupModeTv() {
-    var box = $id('optModeTv');
-    if (!box) return;
+    var sel = $id('optAffichage');
+    if (!sel) return;
+    var noms = { telephone: 'téléphone', tablette: 'tablette', tv: 'TV', casque: 'casque VR' };
     var androidTv = false;
-    function appliquer(actif) {
-      var racine = document.documentElement;
-      var avant = racine.classList.contains('atv');
-      document.body.classList.toggle('tv', !!actif);
-      racine.classList.toggle('mode-tv', !!actif);
-      racine.classList.toggle('atv', !!actif && androidTv);
-      if (avant !== racine.classList.contains('atv')) global.dispatchEvent(new Event('interfacetv'));
+    function voletsTv() { var c = document.documentElement.classList; return c.contains('atv') || c.contains('casque'); }
+    function appliquer() {
+      var racine = document.documentElement, avant = voletsTv();
+      var detecte = appareil(navigator, screen, androidTv), choix = affichageChoisi(androidTv, detecte);
+      var mode = choix === 'auto' ? detecte : choix;
+      sel.value = choix;
+      $id('affichageDetecte').textContent = 'Appareil reconnu : ' + noms[detecte] + '.';
+      // Casque : grands caractères comme sur une télé, l'image est à distance.
+      document.body.classList.toggle('tv', mode === 'tv' || mode === 'casque');
+      racine.classList.toggle('mode-tv', mode === 'tv');
+      racine.classList.toggle('atv', mode === 'tv' && androidTv);
+      racine.classList.toggle('lateral', mode === 'tablette' || mode === 'casque');
+      racine.classList.toggle('casque', mode === 'casque');
+      if (avant !== voletsTv()) global.dispatchEvent(new Event('interfacetv'));
     }
-    box.checked = Store.getModeTv();
-    appliquer(box.checked);
-    box.addEventListener('change', function () {
-      Store.setModeTv(box.checked);
-      appliquer(box.checked);
-      toast(box.checked ? '📺 Affichage TV activé' : 'Affichage TV désactivé');
+    appliquer();
+    sel.addEventListener('change', function () {
+      Store.setAffichage(sel.value);
+      appliquer();
+      toast(sel.value === 'auto' ? 'Affichage automatique' : 'Affichage ' + noms[sel.value]);
     });
-    if (global.TvLinkUI && global.TvLinkUI.whenTv) global.TvLinkUI.whenTv(function () {
-      androidTv = true;
-      if (!Store.modeTvChoisi()) box.checked = true;
-      appliquer(box.checked);
-    });
+    if (global.TvLinkUI && global.TvLinkUI.whenTv) global.TvLinkUI.whenTv(function () { androidTv = true; appliquer(); });
   }
 
   // Filtre lumière bleue : superposition ambre sur toute l'appli, pour le
@@ -120,6 +140,7 @@
   }
 
   global.Options = {
+    appareil: appareil,
     setupModeTv: setupModeTv, setupFiltreNuit: setupFiltreNuit, setupLecteurNatif: setupLecteurNatif,
     setupReprendreChaine: setupReprendreChaine, setupFondSonore: setupFondSonore, setupFrequence: setupFrequence
   };
